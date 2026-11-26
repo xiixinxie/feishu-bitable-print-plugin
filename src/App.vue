@@ -955,6 +955,37 @@ const waitForImages = async (root: HTMLElement) => {
   }));
 };
 
+const preparePdfImages = async (root: HTMLElement, objectUrls: string[]) => {
+  const images = Array.from(root.querySelectorAll<HTMLImageElement>('img[src]'));
+  const groups = new Map<string, HTMLImageElement[]>();
+  for (const image of images) {
+    const url = image.src;
+    if (!/^https?:/.test(url)) continue;
+    const group = groups.get(url) || [];
+    group.push(image);
+    groups.set(url, group);
+  }
+  const pending = [...groups];
+  let failures = 0;
+  await Promise.all(Array.from({ length: Math.min(6, pending.length) }, async () => {
+    let entry: (typeof pending)[number] | undefined;
+    while ((entry = pending.shift())) {
+      const [url, group] = entry;
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+        if (!response.ok) throw new Error(String(response.status));
+        const localUrl = URL.createObjectURL(await response.blob());
+        objectUrls.push(localUrl);
+        for (const image of group) image.src = localUrl;
+        await group[0].decode();
+      } catch {
+        failures += group.length;
+      }
+    }
+  }));
+  if (failures) throw new Error(`${failures} 张图片未能读取，请刷新表格记录后重试`);
+};
+
 const getPdfExportName = () => {
   if (isOutsourcingTemplate.value) {
     const productionField = purchaseField('生产单号', '主单号', '单号');
@@ -991,6 +1022,7 @@ const exportPdf = async () => {
   if (pdfExporting.value) return;
   pdfExporting.value = true;
   let stage: HTMLDivElement | null = null;
+  const objectUrls: string[] = [];
   try {
     syncEditor(true);
     // Export the exact rows already visible in preview. Re-reading Feishu here can
@@ -1015,6 +1047,7 @@ const exportPdf = async () => {
       stage!.appendChild(sheet);
     });
     document.body.appendChild(stage);
+    await preparePdfImages(stage, objectUrls);
     await waitForImages(stage);
 
     const sheets = Array.from(stage.querySelectorAll<HTMLElement>('.print-sheet'));
@@ -1025,7 +1058,7 @@ const exportPdf = async () => {
         scale: 3,
         useCORS: true,
         allowTaint: false,
-        imageTimeout: 5000,
+        imageTimeout: 20000,
         logging: false,
       });
       // Keep the preview width at the full paper width. If a merged table grows
@@ -1093,6 +1126,7 @@ const exportPdf = async () => {
     notify(error instanceof Error ? `PDF 导出失败：${error.message}` : 'PDF 导出失败，请重试', 'error');
   } finally {
     stage?.remove();
+    objectUrls.forEach(url => URL.revokeObjectURL(url));
     pdfExporting.value = false;
   }
 };
