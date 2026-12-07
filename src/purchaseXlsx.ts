@@ -8,11 +8,12 @@ const escapeXml = (text: string) => text.replace(/[\u0000-\u0008\u000B\u000C\u00
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const styles = `<styleSheet xmlns="${sheetNs}">
-  <fonts count="4">
+  <fonts count="5">
     <font><sz val="8"/><name val="Arial Unicode MS"/></font>
-    <font><b/><sz val="8"/><color rgb="FF173D6B"/><name val="Arial Unicode MS"/></font>
-    <font><b/><sz val="7"/><color rgb="FFFFFFFF"/><name val="Arial Unicode MS"/></font>
-    <font><b/><sz val="13"/><color rgb="FF173D6B"/><name val="Arial Unicode MS"/></font>
+    <font><b/><sz val="9.5"/><color rgb="FF173D6B"/><name val="Arial Unicode MS"/></font>
+    <font><b/><sz val="8.5"/><color rgb="FFFFFFFF"/><name val="Arial Unicode MS"/></font>
+    <font><b/><sz val="15"/><color rgb="FF173D6B"/><name val="Arial Unicode MS"/></font>
+    <font><sz val="9.5"/><name val="Arial Unicode MS"/></font>
   </fonts>
   <fills count="4">
     <fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
@@ -25,7 +26,7 @@ const styles = `<styleSheet xmlns="${sheetNs}">
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
   <cellXfs count="12">
     ${[[0,0,0,0,'left'], [0,0,1,0,'left'], [1,2,1,0,'left'], [2,3,1,0,'center'], [3,0,0,0,'center'], [0,0,1,2,'right'], [1,2,1,2,'right'], [0,0,1,0,'right'], [0,0,0,0,'center'], [1,2,1,0,'center'], [0,0,1,0,'center'], [0,0,1,0,'center']]
-      .map(([font, fill, border, number, align], index) => `<xf xfId="0" fontId="${font}" fillId="${fill}" borderId="${border}" numFmtId="${number}" applyAlignment="1" applyNumberFormat="1"><alignment horizontal="${align}" vertical="center" ${[5, 6, 7, 11].includes(index) ? 'wrapText="0" shrinkToFit="1"' : 'wrapText="1"'}/></xf>`).join('')}
+      .map(([font, fill, border, number, align], index) => `<xf xfId="0" fontId="${font === 0 ? 4 : font}" fillId="${fill}" borderId="${border}" numFmtId="${number}" applyAlignment="1" applyNumberFormat="1"><alignment horizontal="${align}" vertical="center" ${[5, 6, 7, 11].includes(index) ? 'wrapText="0" shrinkToFit="1"' : 'wrapText="1"'}/></xf>`).join('')}
   </cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
@@ -35,7 +36,7 @@ const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
   const template = root.querySelector<HTMLElement>('.purchase-order-template');
   if (!template) throw new Error('未找到采购单模板');
   const detailHeaders = [...template.querySelectorAll('.purchase-detail-table thead th')];
-  const widths = detailHeaders.map(cell => Math.max(2, (cell.getBoundingClientRect().width - 3) / 5.7));
+  const widths = detailHeaders.map(cell => Math.max(2, (cell.getBoundingClientRect().width - 3) / 5.7 * 1.17));
   const columns = widths.length;
   if (!columns) throw new Error('采购单缺少明细表头');
   const rows: string[] = [];
@@ -84,11 +85,11 @@ const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
       }
       column += span;
     }
-    rows.push(`<row r="${row}" ht="${height}" customHeight="1">${xml}</row>`);
+    rows.push(`<row r="${row}" ht="${Math.ceil(height * 1.13)}" customHeight="1">${xml}</row>`);
   };
   const textOf = (element: Element) => element.textContent?.replace(/\s+/g, ' ').trim() || '';
   const measure = document.createElement('canvas').getContext('2d');
-  if (measure) measure.font = '10.67px "Arial Unicode MS", sans-serif';
+  if (measure) measure.font = '12.67px "Arial Unicode MS", sans-serif';
   const wrappedHeight = (text: string, column: number, span: number) => {
     // Excel uses the merged columns' width and its own font metrics for wrapping.
     const available = Math.max(1, widths.slice(column, column + span)
@@ -96,7 +97,7 @@ const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
     let lines = 1;
     let used = 0;
     for (const character of text) {
-      const width = measure?.measureText(character).width ?? 11;
+      const width = measure?.measureText(character).width ?? 13;
       if (character === '\n' || used + width > available) {
         lines += 1;
         used = 0;
