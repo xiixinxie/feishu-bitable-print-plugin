@@ -230,7 +230,7 @@ const usePrint = () => {
 
       let parentId: string | undefined;
       if (printScope.value === 'selected' && recordIds.length === 1 && editorHtml.value.includes('outsourcing-order-template')) {
-        parentId = recordIds[0];
+        const selectedId = recordIds[0];
         const grid = view as typeof view & {
           getChildRecordIdList?: (id: string) => Promise<string[] | undefined>;
           getChildRecordIdListByPage?: (params: { parentRecordId: string; pageToken: number; pageSize: number }) =>
@@ -242,16 +242,19 @@ const usePrint = () => {
           const visitedPages = new Set<number>();
           while (!visitedPages.has(pageToken)) {
             visitedPages.add(pageToken);
-            const result = await grid.getChildRecordIdListByPage({ parentRecordId: parentId, pageToken, pageSize: 100 });
+            const result = await grid.getChildRecordIdListByPage({ parentRecordId: selectedId, pageToken, pageSize: 100 });
             children.push(...(result?.recordIds || []));
             if (!result?.hasMore) break;
             if (result.pageToken == null || visitedPages.has(result.pageToken)) throw new Error('飞书子记录分页未返回完整结果，请重新预览');
             pageToken = result.pageToken;
           }
         }
-        if (!children.length) children = (await grid.getChildRecordIdList?.(parentId)) || [];
-        recordIds = [...new Set(children)].filter(id => id && id !== parentId);
-        if (!recordIds.length) throw new Error('飞书未返回这条父记录的产品明细。请在表格视图展开父记录，仅勾选父记录后重试');
+        if (!children.length) children = (await grid.getChildRecordIdList?.(selectedId)) || [];
+        const childIds = [...new Set(children)].filter(id => id && id !== selectedId);
+        if (childIds.length) {
+          parentId = selectedId;
+          recordIds = childIds;
+        }
       }
 
       const readRow = async (recordId: string): Promise<PrintRow> => {
