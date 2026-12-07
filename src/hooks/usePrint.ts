@@ -20,6 +20,11 @@ const usePrint = () => {
   const linkedGroups = ref<Record<string, LinkedFieldGroup>>({});
   const rows = ref<PrintRow[]>([]);
   const outsourcingHeader = ref<PrintRow>();
+  const outsourcingSelected = ref(false);
+  const outsourcingNumber = (row: PrintRow) => ['加工单', '加工单号', '合同编号', '委外单号']
+    .map(name => fieldList.value.find(field => field.name.trim() === name))
+    .map(field => field && row.values[field.id]?.text.trim())
+    .find(Boolean);
   const templates = ref<PrintTemplate[]>([]);
   const selectedTemplateId = ref('');
   const templateName = ref('未命名模板');
@@ -200,6 +205,7 @@ const usePrint = () => {
     loading.value = true;
     errorMessage.value = '';
     outsourcingHeader.value = undefined;
+    outsourcingSelected.value = false;
     try {
       const { selection, table, view } = await getCurrentContext();
       if (!fieldList.value.length || tableId.value !== table.id || viewId.value !== view.id) {
@@ -229,31 +235,47 @@ const usePrint = () => {
       }
 
       let parentId: string | undefined;
-      if (printScope.value === 'selected' && recordIds.length === 1 && editorHtml.value.includes('outsourcing-order-template')) {
-        const selectedId = recordIds[0];
+      if (printScope.value === 'selected' && recordIds.length && editorHtml.value.includes('outsourcing-order-template')) {
+        outsourcingSelected.value = true;
         const grid = view as typeof view & {
           getChildRecordIdList?: (id: string) => Promise<string[] | undefined>;
           getChildRecordIdListByPage?: (params: { parentRecordId: string; pageToken: number; pageSize: number }) =>
             Promise<{ recordIds?: string[]; hasMore?: boolean; pageToken?: number }>;
         };
-        let children: string[] = [];
-        if (grid.getChildRecordIdListByPage) {
-          let pageToken = 0;
-          const visitedPages = new Set<number>();
-          while (!visitedPages.has(pageToken)) {
-            visitedPages.add(pageToken);
-            const result = await grid.getChildRecordIdListByPage({ parentRecordId: selectedId, pageToken, pageSize: 100 });
-            children.push(...(result?.recordIds || []));
-            if (!result?.hasMore) break;
-            if (result.pageToken == null || visitedPages.has(result.pageToken)) throw new Error('飞书子记录分页未返回完整结果，请重新预览');
-            pageToken = result.pageToken;
+        const readChildIds = async (selectedId: string) => {
+          let children: string[] = [];
+          if (grid.getChildRecordIdListByPage) {
+            let pageToken = 0;
+            const visitedPages = new Set<number>();
+            while (!visitedPages.has(pageToken)) {
+              visitedPages.add(pageToken);
+              const result = await grid.getChildRecordIdListByPage({ parentRecordId: selectedId, pageToken, pageSize: 100 });
+              children.push(...(result?.recordIds || []));
+              if (!result?.hasMore) break;
+              if (result.pageToken == null || visitedPages.has(result.pageToken)) throw new Error('飞书子记录分页未返回完整结果，请重新预览');
+              pageToken = result.pageToken;
+            }
           }
-        }
-        if (!children.length) children = (await grid.getChildRecordIdList?.(selectedId)) || [];
-        const childIds = [...new Set(children)].filter(id => id && id !== selectedId);
-        if (childIds.length) {
-          parentId = selectedId;
-          recordIds = childIds;
+          if (!children.length) children = (await grid.getChildRecordIdList?.(selectedId)) || [];
+          return [...new Set(children)].filter(id => id && id !== selectedId);
+        };
+        if (recordIds.length === 1) {
+          const childIds = await readChildIds(recordIds[0]);
+          if (childIds.length) {
+            parentId = recordIds[0];
+            recordIds = childIds;
+          }
+        } else if (grid.getChildRecordIdListByPage || grid.getChildRecordIdList) {
+          const selectedIds = new Set(recordIds);
+          const visibleIds = await view.getVisibleRecordIdList();
+          const candidates = visibleIds.filter((id): id is string => Boolean(id) && !selectedIds.has(id as string));
+          for (let offset = 0; offset < candidates.length && !parentId; offset += 8) {
+            const matches = await Promise.all(candidates.slice(offset, offset + 8).map(async id => {
+              const children = new Set(await readChildIds(id));
+              return recordIds.every(recordId => children.has(recordId)) ? id : undefined;
+            }));
+            parentId = matches.find(Boolean);
+          }
         }
       }
 
@@ -280,13 +302,7 @@ const usePrint = () => {
         parentId ? readRow(parentId) : undefined,
         Promise.all((parentId ? recordIds : recordIds.slice(0, 200)).map(readRow)),
       ]);
-      if (header) {
-        const numberField = ['加工单', '加工单号', '合同编号', '委外单号']
-          .map(name => fieldList.value.find(field => field.name.trim() === name))
-          .find(field => field && header.values[field.id]?.text.trim());
-        const headerNumber = numberField ? header.values[numberField.id].text.trim() : '';
-        if (!headerNumber) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
-      }
+      if (header && !outsourcingNumber(header)) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
       outsourcingHeader.value = header;
       rows.value = details;
     } catch (error) {
@@ -560,13 +576,11 @@ const usePrint = () => {
       ? outsourcingHeader.value
       : rows.value[0] || emptyRow;
     root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, firstRow, 1));
-    if (firstRow === outsourcingHeader.value) {
+    if (root.querySelector('.outsourcing-order-template') && outsourcingSelected.value) {
       const orderCell = root.querySelector('[data-variable-label="加工单号"]');
-      const number = ['加工单', '加工单号', '合同编号', '委外单号']
-        .map(name => fieldList.value.find(field => field.name.trim() === name))
-        .map(field => field && firstRow.values[field.id]?.text.trim())
-        .find(Boolean);
-      if (orderCell && number) orderCell.textContent = number;
+      const header = outsourcingHeader.value;
+      const numbers = header ? [outsourcingNumber(header)] : rows.value.map(outsourcingNumber);
+      if (orderCell) orderCell.textContent = [...new Set(numbers.filter(Boolean))].join('、');
     }
     replaceColumnSumTokens(root);
     replaceUppercaseAmountTokens(root);
