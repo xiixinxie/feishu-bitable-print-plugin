@@ -258,7 +258,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .auto-table-tip { margin: -7px 0 0; color: #7b8495; font-size: 12px; line-height: 1.6; }
 
 .preview-dialog .el-dialog__body { padding: 0; }
-.preview-actions { position: sticky; z-index: 4; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; background: #fff; border-bottom: 1px solid #e1e5ec; }
+.preview-actions { position: sticky; z-index: 4; top: 0; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 18px; background: #fff; border-bottom: 1px solid #e1e5ec; }
+.preview-actions > div { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.preview-actions > div > .el-button { margin: 0; }
 .preview-stage { max-height: 82vh; overflow: auto; padding: 28px; background: #dfe3ea; }
 .preview-sheet { margin-bottom: 28px; }
 

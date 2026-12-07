@@ -556,7 +556,7 @@ const usePrint = () => {
     return Boolean(root.querySelector('table[data-record-layout="detail"], table.detail-table'));
   });
 
-  const renderMergedHtml = (sourceRows = rows.value, orderSuffix = '') => {
+  const renderMergedHtml = (sourceRows = rows.value, orderSuffix = '', useGroupHeader = false) => {
     const root = document.createElement('div');
     root.innerHTML = editorHtml.value;
     const repeatingRow = root.querySelector<HTMLTableRowElement>('tr[data-record-repeat="true"]')
@@ -572,7 +572,7 @@ const usePrint = () => {
       });
       repeatingRow.remove();
     }
-    const firstRow = root.querySelector('.outsourcing-order-template') && outsourcingHeader.value
+    const firstRow = !useGroupHeader && root.querySelector('.outsourcing-order-template') && outsourcingHeader.value
       ? outsourcingHeader.value
       : sourceRows[0] || emptyRow;
     root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => {
@@ -583,10 +583,10 @@ const usePrint = () => {
         replaceToken(token, firstRow, 1);
       }
     });
-    if (root.querySelector('.outsourcing-order-template') && outsourcingSelected.value) {
+    if (root.querySelector('.outsourcing-order-template') && (outsourcingSelected.value || useGroupHeader)) {
       const orderCell = root.querySelector('[data-variable-label="加工单号"]');
       const header = outsourcingHeader.value;
-      const numbers = header ? [outsourcingNumber(header)] : rows.value.map(outsourcingNumber);
+      const numbers = header ? [outsourcingNumber(header)] : sourceRows.map(outsourcingNumber);
       if (orderCell) orderCell.textContent = [...new Set(numbers.filter(Boolean))].join('、');
     }
     replaceColumnSumTokens(root);

@@ -996,7 +996,7 @@ const preparePdfImages = async (root: HTMLElement, objectUrls: string[]) => {
 };
 
 const getPdfExportName = (exportRows = rows.value, supplierBatch = false) => {
-  if (isOutsourcingTemplate.value) {
+  if (isOutsourcingTemplate.value && !supplierBatch) {
     const productionField = purchaseField('生产单号', '主单号', '单号');
     const productionOrders = productionField
       ? [...new Set(rows.value.map(row => row.values[productionField.id]?.text?.trim()).filter(Boolean))]
@@ -1004,9 +1004,9 @@ const getPdfExportName = (exportRows = rows.value, supplierBatch = false) => {
     if (productionOrders.length === 1) return `${productionOrders[0]}委外加工单`;
     if (productionOrders.length > 1) return `${productionOrders[0]}等${productionOrders.length}个生产单号委外加工单`;
   }
-  if (isPurchaseTemplate.value) {
+  if (isPurchaseTemplate.value || supplierBatch) {
     const productionField = purchaseField('生产单号', '主单号', '款式明细', '单号');
-    const supplierField = purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
+    const supplierField = getSupplierField();
     const productionOrders = productionField
       ? [...new Set(exportRows.map(row => row.values[productionField.id]?.text?.trim()).filter(Boolean))]
       : [];
@@ -1021,7 +1021,7 @@ const getPdfExportName = (exportRows = rows.value, supplierBatch = false) => {
     const productionLabel = productionOrders.length > 1
       ? `${productionOrders[0]}等${productionOrders.length}个生产单号`
       : productionOrders[0] || '未命名单号';
-    if (supplierBatch) return `${productionLabel}-${supplierShortName || supplierName}`;
+    if (supplierBatch) return `${productionLabel}-${supplierShortName || supplierName}${isOutsourcingTemplate.value ? '-委外加工' : ''}`;
     if (supplierShortName) return `${productionLabel}-${supplierShortName}-材料采购单`;
     return `${productionLabel}-材料采购单`;
   }
@@ -1070,10 +1070,15 @@ const updatePreviewPageCount = () => {
   previewPageCount.value = sheets.reduce((total, sheet) => total + getSheetSlices(sheet).length, 0);
 };
 
+const getSupplierField = () => isOutsourcingTemplate.value
+  ? purchaseField('受托方加工厂', '受托方', '加工厂', '外发厂', '供应商')
+  : purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
+
 const getSupplierGroups = () => {
-  const field = purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
-  if (!field) throw new Error('请先确认表格中有供应商字段');
-  if (!rows.value.length) throw new Error('请先选择采购记录');
+  const field = getSupplierField();
+  const label = isOutsourcingTemplate.value ? '受托方（加工厂）' : '供应商';
+  if (!field) throw new Error(`请先确认表格中有${label}字段`);
+  if (!rows.value.length) throw new Error('请先选择要导出的记录');
   const groups = new Map<string, PrintRow[]>();
   let invalid = 0;
   for (const row of rows.value) {
@@ -1088,7 +1093,7 @@ const getSupplierGroups = () => {
     group.push(row);
     groups.set(key, group);
   }
-  if (invalid) throw new Error(`有 ${invalid} 条采购记录未填写唯一供应商，请补齐后再导出`);
+  if (invalid) throw new Error(`有 ${invalid} 条记录未填写唯一${label}，请补齐后再导出`);
   return [...groups.values()];
 };
 
@@ -1102,7 +1107,46 @@ const getSupplierZipName = () => {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(new Date());
   const date = ['year', 'month', 'day'].map(type => dateParts.find(part => part.type === type)?.value).join('-');
-  return `${orderLabel.replace(/[\\/:*?"<>|]/g, '-')}-采购单-${date}.zip`;
+  const label = isOutsourcingTemplate.value ? '委外加工单' : '采购单';
+  return `${orderLabel.replace(/[\\/:*?"<>|]/g, '-')}-${label}-${date}.zip`;
+};
+
+const downloadBytes = (bytes: Uint8Array, name: string, type: string) => {
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+};
+
+const exportPurchaseExcel = async () => {
+  if (pdfExporting.value || loading.value || errorMessage.value) return;
+  pdfExporting.value = true;
+  try {
+    const groups = getSupplierGroups();
+    const { buildPurchaseXlsx } = await import('./purchaseXlsx');
+    const files: Record<string, Uint8Array> = Object.create(null);
+    for (const [index, group] of groups.entries()) {
+      const name = getPdfExportName(group, true).replace(/[\\/:*?"<>|]/g, '-');
+      let fileName = `${name}.xlsx`;
+      for (let suffix = 2; files[fileName]; suffix += 1) fileName = `${name}-${suffix}.xlsx`;
+      const suffix = groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '';
+      files[fileName] = buildPurchaseXlsx(renderMergedHtml(group, suffix));
+    }
+    if (groups.length === 1) {
+      const [name, bytes] = Object.entries(files)[0];
+      downloadBytes(bytes, name, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    } else {
+      const { zipSync } = await import('fflate');
+      downloadBytes(zipSync(files, { level: 0 }), getSupplierZipName(), 'application/zip');
+    }
+    notify(`已导出 ${groups.length} 份 Excel 采购单`);
+  } catch (error) {
+    notify(error instanceof Error ? `Excel 导出失败：${error.message}` : 'Excel 导出失败，请重试', 'error');
+  } finally {
+    pdfExporting.value = false;
+  }
 };
 
 const exportPdf = async (bySupplier = false) => {
@@ -1126,7 +1170,7 @@ const exportPdf = async (bySupplier = false) => {
     const documents = bySupplier
       ? groups.map((group, index) => ({
         name: getPdfExportName(group, true),
-        pages: [renderMergedHtml(group, groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '')],
+        pages: [renderMergedHtml(group, groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '', isOutsourcingTemplate.value)],
       }))
       : [{ name: getPdfExportName(), pages: previewPages.value }];
     const files: Record<string, Uint8Array> = Object.create(null);
@@ -1186,13 +1230,8 @@ const exportPdf = async (bySupplier = false) => {
     if (documents.length > 1) {
       const { zipSync } = await import('fflate');
       const bytes = zipSync(files, { level: 0 });
-      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/zip' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = getSupplierZipName();
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-      notify(`已导出 ${documents.length} 份采购单`);
+      downloadBytes(bytes, getSupplierZipName(), 'application/zip');
+      notify(`已导出 ${documents.length} 份单据`);
     }
   } catch (error) {
     notify(error instanceof Error ? `PDF 导出失败：${error.message}` : 'PDF 导出失败，请重试', 'error');
@@ -1332,7 +1371,7 @@ const handleImport = async (file?: File) => {
         <el-button :loading="loading" @click="loadRows"><el-icon><Refresh /></el-icon></el-button>
         <el-button @click="showPreview">预览</el-button>
         <el-button :loading="pdfExporting" @click="exportPdf()"><el-icon><Download /></el-icon>导出 PDF</el-button>
-        <el-button v-if="isPurchaseTemplate" :disabled="loading" :loading="pdfExporting" @click="exportPdf(true)">按供应商导出</el-button>
+        <el-button v-if="isPurchaseTemplate || isOutsourcingTemplate" :disabled="loading" :loading="pdfExporting" @click="exportPdf(true)">按供应商导出</el-button>
         <el-button type="primary" @click="openSave">保存</el-button>
       </div>
 
@@ -1486,7 +1525,8 @@ const handleImport = async (file?: File) => {
         <span>{{ rows.length }} 条记录 · {{ loading ? '正在计算页数' : `${previewPageCount} 页` }} · {{ orientation === 'portrait' ? 'A4 纵向' : 'A4 横向' }}</span>
         <div>
           <el-button :loading="pdfExporting" @click="exportPdf()"><el-icon><Download /></el-icon>导出 PDF</el-button>
-          <el-button v-if="isPurchaseTemplate" :disabled="loading || !!errorMessage" :loading="pdfExporting" @click="exportPdf(true)">按供应商导出</el-button>
+          <el-button v-if="isPurchaseTemplate || isOutsourcingTemplate" :disabled="loading || !!errorMessage" :loading="pdfExporting" @click="exportPdf(true)">按供应商导出</el-button>
+          <el-button v-if="isPurchaseTemplate" :disabled="loading || !!errorMessage" :loading="pdfExporting" @click="exportPurchaseExcel">导出 Excel</el-button>
           <el-button type="primary" :disabled="loading || !!errorMessage" @click="printPreview"><el-icon><Printer /></el-icon>打印</el-button>
         </div>
       </div>
