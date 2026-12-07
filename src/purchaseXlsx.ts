@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
+import type { Orientation } from './types';
 
 const sheetNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const officeRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -8,10 +9,10 @@ const escapeXml = (text: string) => text.replace(/[\u0000-\u0008\u000B\u000C\u00
 
 const styles = `<styleSheet xmlns="${sheetNs}">
   <fonts count="4">
-    <font><sz val="10"/><name val="Arial"/></font>
-    <font><b/><sz val="10"/><color rgb="FF173D6B"/><name val="Arial"/></font>
-    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
-    <font><b/><sz val="15"/><color rgb="FF173D6B"/><name val="Arial"/></font>
+    <font><sz val="8"/><name val="Arial Unicode MS"/></font>
+    <font><b/><sz val="8"/><color rgb="FF173D6B"/><name val="Arial Unicode MS"/></font>
+    <font><b/><sz val="7"/><color rgb="FFFFFFFF"/><name val="Arial Unicode MS"/></font>
+    <font><b/><sz val="13"/><color rgb="FF173D6B"/><name val="Arial Unicode MS"/></font>
   </fonts>
   <fills count="4">
     <fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
@@ -22,22 +23,51 @@ const styles = `<styleSheet xmlns="${sheetNs}">
     <border>${['left', 'right', 'top', 'bottom'].map(edge => `<${edge} style="thin"><color rgb="FFCBD5E1"/></${edge}>`).join('')}<diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="7">
-    ${[[0,0,0,0,'left'], [0,0,1,0,'left'], [1,2,1,0,'left'], [2,3,1,0,'center'], [3,0,0,0,'center'], [0,0,1,2,'right'], [1,2,1,2,'right']]
+  <cellXfs count="11">
+    ${[[0,0,0,0,'left'], [0,0,1,0,'left'], [1,2,1,0,'left'], [2,3,1,0,'center'], [3,0,0,0,'center'], [0,0,1,2,'right'], [1,2,1,2,'right'], [0,0,1,0,'right'], [0,0,0,0,'center'], [1,2,1,0,'center'], [0,0,1,0,'center']]
       .map(([font, fill, border, number, align]) => `<xf xfId="0" fontId="${font}" fillId="${fill}" borderId="${border}" numFmtId="${number}" applyAlignment="1" applyNumberFormat="1"><alignment horizontal="${align}" vertical="center" wrapText="1"/></xf>`).join('')}
   </cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-export const buildPurchaseXlsx = (html: string) => {
-  const root = document.createElement('div');
-  root.innerHTML = html;
-  const template = root.querySelector('.purchase-order-template');
+type AnchoredPicture = { column: number; row: number; x: number; y: number; width: number; height: number; bytes: Uint8Array };
+
+const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
+  const template = root.querySelector<HTMLElement>('.purchase-order-template');
   if (!template) throw new Error('未找到采购单模板');
-  const widths = [14, 15, 18, 12, 25, 11, 9, 13, 14, 14, 14, 19];
+  const detailHeaders = [...template.querySelectorAll('.purchase-detail-table thead th')];
+  const widths = detailHeaders.map(cell => Math.max(2, (cell.getBoundingClientRect().width - 3) / 5.7));
   const columns = widths.length;
+  if (!columns) throw new Error('采购单缺少明细表头');
   const rows: string[] = [];
   const merges: string[] = [];
-  const address = (column: number, row: number) => `${String.fromCharCode(65 + column)}${row}`;
+  const pictures: AnchoredPicture[] = [];
+  const address = (column: number, row: number) => {
+    let label = '';
+    for (let value = column + 1; value > 0; value = Math.floor((value - 1) / 26)) {
+      label = String.fromCharCode(65 + (value - 1) % 26) + label;
+    }
+    return label + row;
+  };
+  const addPictures = (element: Element, row: number, column: number) => {
+    const origin = element.getBoundingClientRect();
+    for (const image of element.querySelectorAll('img')) {
+      if (!image.naturalWidth) continue;
+      const box = image.getBoundingClientRect();
+      if (!box.width || !box.height) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(box.width * 2);
+      canvas.height = Math.ceil(box.height * 2);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      const scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+      const width = image.naturalWidth * scale;
+      const height = image.naturalHeight * scale;
+      ctx.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+      const data = canvas.toDataURL('image/png').split(',')[1];
+      pictures.push({ row, column, x: Math.max(0, box.left - origin.left), y: Math.max(0, box.top - origin.top),
+        width: box.width, height: box.height, bytes: Uint8Array.from(atob(data), char => char.charCodeAt(0)) });
+    }
+  };
   const writeRow = (cells: { text: string; span: number; style: number; numeric?: boolean }[], height = 20) => {
     const row = rows.length + 1;
     let column = 0;
@@ -59,7 +89,14 @@ export const buildPurchaseXlsx = (html: string) => {
   const textOf = (element: Element) => element.textContent?.replace(/\s+/g, ' ').trim() || '';
   for (const child of Array.from(template.children)) {
     if (child.matches('.purchase-company-header')) {
-      child.querySelectorAll('h1,h2,p').forEach(node => writeRow([{ text: textOf(node), span: columns, style: node.matches('h1') ? 4 : 0 }]));
+      addPictures(child, rows.length, 0);
+      const headings = Array.from(child.querySelectorAll('h1,h2,p'));
+      const reserve = child.querySelector('img') ? 2 : 0;
+      headings.forEach(node => {
+        const cells = [{ text: textOf(node), span: columns - reserve, style: node.matches('h1') ? 4 : 8 }];
+        if (reserve) cells.unshift({ text: '', span: reserve, style: 0 });
+        writeRow(cells, Math.max(node.matches('h1') ? 25 : 18, node.getBoundingClientRect().height * .75 + 3));
+      });
     } else if (child instanceof HTMLTableElement) {
       for (const row of Array.from(child.rows)) {
         const details = child.matches('.purchase-detail-table');
@@ -68,43 +105,93 @@ export const buildPurchaseXlsx = (html: string) => {
           : row.cells.length === 2 ? [2, 10]
           : row.cells.length === 4 ? row.cells[1].colSpan === 3 ? [2, 6, 2, 2] : [2, 4, 2, 4]
           : Array.from(row.cells, cell => cell.colSpan * 2);
+        let column = 0;
         const cells = Array.from(row.cells, (cell, index) => {
+          addPictures(cell, rows.length, column);
+          column += spans[index];
           const text = textOf(cell);
           const label = cell.dataset.variableLabel || '';
           const numeric = details && (section === 'TFOOT' && cell.tagName === 'TD' && /\d/.test(text)
-            || section === 'TBODY' && /^(数量|总价|单价)$/.test(label));
-          return { text, span: spans[index], numeric, style: section === 'THEAD' ? 3 : numeric ? section === 'TFOOT' ? 6 : label === '数量' ? 1 : 5 : cell.tagName === 'TH' ? 2 : 1 };
+            || section === 'TBODY' && /^(数量|金额|总价|单价)$/.test(label));
+          let style = cell.tagName === 'TH' ? 2 : 1;
+          if (section === 'THEAD') style = 3;
+          else if (numeric) style = section === 'TFOOT' ? 6 : label === '数量' ? 7 : 5;
+          else if (details) style = section === 'TFOOT' ? 9 : 10;
+          return { text, span: spans[index], numeric, style };
         });
-        const longest = Math.max(0, ...cells.map(cell => cell.text.length));
-        writeRow(cells, longest > 65 ? Math.max(32, Math.ceil(longest / 75) * 15 + 8) : section === 'THEAD' ? 30 : 20);
+        writeRow(cells, Math.max(14, row.getBoundingClientRect().height * .75));
       }
     } else if (textOf(child)) {
-      writeRow([{ text: textOf(child), span: columns, style: child.matches('.purchase-order-title') ? 4 : 2 }], 24);
+      const style = child.matches('.purchase-order-title') ? 4 : child.matches('.purchase-section-title') ? 9 : 2;
+      writeRow([{ text: textOf(child), span: columns, style }], 24);
     }
   }
 
-  const worksheet = `<worksheet xmlns="${sheetNs}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+  const xml = `<worksheet xmlns="${sheetNs}" xmlns:r="${officeRel}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
     <sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews><sheetFormatPr defaultRowHeight="20"/>
     <cols>${widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols>
     <sheetData>${rows.join('')}</sheetData>
     <mergeCells count="${merges.length}">${merges.map(ref => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>
-    <pageMargins left="0.25" right="0.25" top="0.35" bottom="0.35" header="0" footer="0"/>
-    <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+    <pageMargins left="0.75" right="0.75" top="0.75" bottom="0.25" header="0" footer="0"/>
+    <pageSetup paperSize="9" orientation="${orientation}" fitToWidth="1" fitToHeight="0"/>
+    ${pictures.length ? '<drawing r:id="rId1"/>' : ''}
   </worksheet>`;
+  return { xml, pictures, printRange: `$A$1:$${address(columns - 1, rows.length).replace(/\d+$/, '')}$${rows.length}` };
+};
+
+export const buildPurchaseXlsx = (documents: { name: string; element: HTMLElement }[], orientation: Orientation) => {
+  const usedNames = new Set<string>();
+  const sheets = documents.map(({ name, element }, index) => {
+    const base = name.replace(/[\\/?:*\[\]]/g, '-').trim().replace(/^'+|'+$/g, '') || '供应商';
+    let title = base.slice(0, 31).replace(/'+$/g, '');
+    for (let i = 2; usedNames.has(title.toLowerCase()); i += 1) {
+      const suffix = `-${i}`;
+      title = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    usedNames.add(title.toLowerCase());
+    return { title, index: index + 1, ...buildWorksheet(element, orientation) };
+  });
   const relationships = (entries: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${entries}</Relationships>`;
   const relationship = (id: number, type: string, target: string) => `<Relationship Id="rId${id}" Type="${officeRel}/${type}" Target="${target}"/>`;
-  const workbook = `<workbook xmlns="${sheetNs}" xmlns:r="${officeRel}"><sheets><sheet name="采购单" sheetId="1" r:id="rId1"/></sheets></workbook>`;
+  const workbook = `<workbook xmlns="${sheetNs}" xmlns:r="${officeRel}"><sheets>${sheets.map(sheet =>
+    `<sheet name="${escapeXml(sheet.title).replace(/"/g, '&quot;')}" sheetId="${sheet.index}" r:id="rId${sheet.index}"/>`,
+  ).join('')}</sheets><definedNames>${sheets.map(sheet =>
+    `<definedName name="_xlnm.Print_Area" localSheetId="${sheet.index - 1}">'${escapeXml(sheet.title.replace(/'/g, "''"))}'!${sheet.printRange}</definedName>`,
+  ).join('')}</definedNames></workbook>`;
+  const drawings: Record<string, Uint8Array> = {};
+  const drawingTypes: string[] = [];
+  const emu = (pixels: number) => Math.round(pixels * 9525);
+  for (const sheet of sheets) {
+    if (!sheet.pictures.length) continue;
+    const id = sheet.index;
+    const put = (path: string, xml: string) => { drawings[path] = strToU8(declaration + xml); };
+    const anchors = sheet.pictures.map((picture, index) => {
+      const imageId = index + 1;
+      drawings[`xl/media/image${id}-${imageId}.png`] = picture.bytes;
+      return `<xdr:oneCellAnchor><xdr:from><xdr:col>${picture.column}</xdr:col><xdr:colOff>${emu(picture.x)}</xdr:colOff><xdr:row>${picture.row}</xdr:row><xdr:rowOff>${emu(picture.y)}</xdr:rowOff></xdr:from>
+        <xdr:ext cx="${emu(picture.width)}" cy="${emu(picture.height)}"/>
+        <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${imageId}" name="图片 ${imageId}"/><xdr:cNvPicPr/></xdr:nvPicPr>
+        <xdr:blipFill><a:blip r:embed="rId${imageId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>
+        <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/>
+        </xdr:oneCellAnchor>`;
+    }).join('');
+    put(`xl/drawings/drawing${id}.xml`, `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${officeRel}">${anchors}</xdr:wsDr>`);
+    put(`xl/drawings/_rels/drawing${id}.xml.rels`, relationships(sheet.pictures.map((_, index) => relationship(index + 1, 'image', `../media/image${id}-${index + 1}.png`)).join('')));
+    put(`xl/worksheets/_rels/sheet${id}.xml.rels`, relationships(relationship(1, 'drawing', `../drawings/drawing${id}.xml`)));
+    drawingTypes.push(`<Override PartName="/xl/drawings/drawing${id}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`);
+  }
   const parts = {
     '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>
       <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-      <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-      <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+      ${sheets.map(sheet => `<Override PartName="/xl/worksheets/sheet${sheet.index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}
+      ${drawingTypes.join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
     '_rels/.rels': relationships(relationship(1, 'officeDocument', 'xl/workbook.xml')),
     'xl/workbook.xml': workbook,
-    'xl/_rels/workbook.xml.rels': relationships(relationship(1, 'worksheet', 'worksheets/sheet1.xml') + relationship(2, 'styles', 'styles.xml')),
-    'xl/worksheets/sheet1.xml': worksheet,
+    'xl/_rels/workbook.xml.rels': relationships(sheets.map(sheet => relationship(sheet.index, 'worksheet', `worksheets/sheet${sheet.index}.xml`)).join('')
+      + relationship(sheets.length + 1, 'styles', 'styles.xml')),
+    ...Object.fromEntries(sheets.map(sheet => [`xl/worksheets/sheet${sheet.index}.xml`, sheet.xml])),
     'xl/styles.xml': styles,
   };
-  return zipSync(Object.fromEntries(Object.entries(parts).map(([name, xml]) => [name, strToU8(declaration + xml)])));
+  return zipSync({ ...drawings, ...Object.fromEntries(Object.entries(parts).map(([name, xml]) => [name, strToU8(declaration + xml)])) });
 };

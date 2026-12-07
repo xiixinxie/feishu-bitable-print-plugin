@@ -1023,7 +1023,12 @@ const getPdfExportName = (exportRows = rows.value, supplierBatch = false) => {
     const productionLabel = productionOrders.length > 1
       ? `${productionOrders[0]}等${productionOrders.length}个生产单号`
       : productionOrders[0] || '未命名单号';
-    if (supplierBatch) return `${productionLabel}-${supplierShortName || supplierName}${isOutsourcingTemplate.value ? '-委外加工' : ''}`;
+    if (supplierBatch) {
+      const supplier = supplierShortName || supplierName;
+      return isOutsourcingTemplate.value
+        ? `${productionLabel}-${supplier}-委外加工`
+        : `桦拓P${productionLabel}-${supplier}-${getExportDate()}`;
+    }
     if (supplierShortName) return `${productionLabel}-${supplierShortName}-材料采购单`;
     return `${productionLabel}-材料采购单`;
   }
@@ -1109,18 +1114,22 @@ const getSupplierGroups = () => {
   return [...groups.values()];
 };
 
+const getExportDate = () => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value).join('').slice(2);
+};
+
 const getSupplierZipName = () => {
   const productionField = purchaseField('生产单号', '主单号', '款式明细', '单号');
   const numbers = productionField
     ? [...new Set(rows.value.map(row => row.values[productionField.id]?.text.trim()).filter(Boolean))]
     : [];
   const orderLabel = numbers.length > 1 ? `${numbers[0]}等${numbers.length}个生产单号` : numbers[0] || '未命名单号';
-  const dateParts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date());
-  const date = ['year', 'month', 'day'].map(type => dateParts.find(part => part.type === type)?.value).join('');
   const label = isOutsourcingTemplate.value ? '委外加工单' : '采购单';
-  return `${orderLabel.replace(/[\\/:*?"<>|]/g, '-')}-${label}-${date}.zip`;
+  const prefix = isOutsourcingTemplate.value ? '' : '桦拓P';
+  return `${prefix}${orderLabel.replace(/[\\/:*?"<>|]/g, '-')}-${label}-${getExportDate()}.zip`;
 };
 
 const downloadBytes = (bytes: Uint8Array, name: string, type: string) => {
@@ -1135,28 +1144,35 @@ const downloadBytes = (bytes: Uint8Array, name: string, type: string) => {
 const exportPurchaseExcel = async () => {
   if (pdfExporting.value || loading.value || errorMessage.value) return;
   pdfExporting.value = true;
+  const stage = document.createElement('div');
+  stage.style.cssText = 'position:fixed;left:-20000px;top:0;background:#fff;z-index:-1;';
+  const objectUrls: string[] = [];
   try {
     const groups = getSupplierGroups();
     const { buildPurchaseXlsx } = await import('./purchaseXlsx');
-    const files: Record<string, Uint8Array> = Object.create(null);
-    for (const [index, group] of groups.entries()) {
-      const name = getPdfExportName(group, true).replace(/[\\/:*?"<>|]/g, '-');
-      let fileName = `${name}.xlsx`;
-      for (let suffix = 2; files[fileName]; suffix += 1) fileName = `${name}-${suffix}.xlsx`;
+    const supplierField = getSupplierField()!;
+    const sheets = groups.map((group, index) => {
       const suffix = groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '';
-      files[fileName] = buildPurchaseXlsx(renderMergedHtml(group, suffix, true));
-    }
-    if (groups.length === 1) {
-      const [name, bytes] = Object.entries(files)[0];
-      downloadBytes(bytes, name, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    } else {
-      const { zipSync } = await import('fflate');
-      downloadBytes(zipSync(files, { level: 0 }), getSupplierZipName(), 'application/zip');
-    }
-    notify(`已导出 ${groups.length} 份 Excel 采购单`);
+      const element = document.createElement('section');
+      element.className = `print-sheet preview-sheet ${orientation.value}`;
+      const content = document.createElement('div');
+      content.className = 'rendered-document';
+      content.innerHTML = renderMergedHtml(group, suffix, true);
+      element.appendChild(content);
+      stage.appendChild(element);
+      return { name: group[0].values[supplierField.id].text, element };
+    });
+    document.body.appendChild(stage);
+    await preparePdfImages(stage, objectUrls);
+    await waitForImages(stage);
+    const name = getSupplierZipName().replace(/\.zip$/, '.xlsx');
+    downloadBytes(buildPurchaseXlsx(sheets, orientation.value), name, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    notify(`已导出 Excel，含 ${groups.length} 个供应商工作表`);
   } catch (error) {
     notify(error instanceof Error ? `Excel 导出失败：${error.message}` : 'Excel 导出失败，请重试', 'error');
   } finally {
+    stage.remove();
+    objectUrls.forEach(url => URL.revokeObjectURL(url));
     pdfExporting.value = false;
   }
 };
