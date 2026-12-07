@@ -137,6 +137,13 @@ const retryAutoTableFields = async () => {
 
 const editTemplate = (id: string) => {
   if (openTemplate(id)) {
+    const template = document.createElement('div');
+    template.innerHTML = editorHtml.value;
+    const confirmation = template.querySelector('.purchase-order-template .purchase-confirm-table [data-variable-label="供应商确认交期"]');
+    if (confirmation) {
+      confirmation.closest('tr')?.remove();
+      editorHtml.value = template.innerHTML;
+    }
     page.value = 'editor';
     nextTick(() => {
       if (editorRef.value) editorRef.value.innerHTML = editorHtml.value;
@@ -475,7 +482,7 @@ const createPurchaseTemplate = async () => {
         <tfoot><tr><th colspan="8">合计总金额（人民币）</th><td>${tokenHtml('单元格数值合计', 'count')}</td><td colspan="2" class="purchase-total-unit">RMB</td><td></td></tr></tfoot>
       </table>
       <div class="purchase-uppercase-row"><strong>人民币大写：</strong><span class="purchase-variable" data-variable-label="人民币大写金额">${tokenHtml('人民币大写金额', 'uppercase-amount')}</span></div>
-      <table class="purchase-confirm-table"><tbody><tr><th>订单备注 / 要求</th><td class="purchase-variable" data-variable-label="订单备注">${purchaseToken('订单备注', ['订单备注','采购要求','订单要求'])}</td></tr><tr><th>供应商确认交期</th><td class="purchase-variable" data-variable-label="供应商确认交期">${purchaseToken('供应商确认交期', ['供应商确认交期','确认交期'])}</td><th>回复日期</th><td class="purchase-variable" data-variable-label="回复日期">${purchaseToken('回复日期', ['回复日期','确认日期'])}</td></tr></tbody></table>
+      <table class="purchase-confirm-table"><tbody><tr><th>订单备注 / 要求</th><td class="purchase-variable" data-variable-label="订单备注">${purchaseToken('订单备注', ['订单备注','采购要求','订单要求'])}</td></tr></tbody></table>
       <table class="purchase-terms-table"><tbody>
         <tr><th>订单确认</th><td>贵司在收到本订单后，须在1个工作日内盖章确认并回传我司。逾期未回传且未以书面形式提出异议的，视为贵司已充分理解并同意本订单的全部条款内容，并据此履行。回传须逐项明确可承诺交期；不能满足要求的，应在上述时限内书面说明并提出可行交期，调整须经双方书面确认。</td></tr>
         <tr><th>送货规范</th><td>随货送货单须清晰注明我司订单号、材料名称、规格型号及数量。如未按要求提供完整有效文件，我司有权拒绝收货或暂缓验收入库，由此产生的费用及风险由贵司自行承担。</td></tr>
@@ -1085,6 +1092,19 @@ const getSupplierGroups = () => {
   return [...groups.values()];
 };
 
+const getSupplierZipName = () => {
+  const productionField = purchaseField('生产单号', '主单号', '款式明细', '单号');
+  const numbers = productionField
+    ? [...new Set(rows.value.map(row => row.values[productionField.id]?.text.trim()).filter(Boolean))]
+    : [];
+  const orderLabel = numbers.length > 1 ? `${numbers[0]}等${numbers.length}个生产单号` : numbers[0] || '未命名单号';
+  const dateParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  const date = ['year', 'month', 'day'].map(type => dateParts.find(part => part.type === type)?.value).join('-');
+  return `${orderLabel.replace(/[\\/:*?"<>|]/g, '-')}-采购单-${date}.zip`;
+};
+
 const exportPdf = async (bySupplier = false) => {
   if (pdfExporting.value || (previewMode.value && (loading.value || errorMessage.value))) return;
   pdfExporting.value = true;
@@ -1169,7 +1189,7 @@ const exportPdf = async (bySupplier = false) => {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/zip' }));
       const link = document.createElement('a');
       link.href = url;
-      link.download = '采购单-按供应商.zip';
+      link.download = getSupplierZipName();
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       notify(`已导出 ${documents.length} 份采购单`);
