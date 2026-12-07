@@ -1053,49 +1053,22 @@ const exportPdf = async () => {
     const sheets = Array.from(stage.querySelectorAll<HTMLElement>('.print-sheet'));
     let pdfPageCount = 0;
     for (let index = 0; index < sheets.length; index += 1) {
-      const canvas = await html2canvas(sheets[index], {
-        backgroundColor: '#ffffff',
-        scale: 3,
-        useCORS: true,
-        allowTaint: false,
-        imageTimeout: 20000,
-        logging: false,
-      });
-      // Keep the preview width at the full paper width. If a merged table grows
-      // taller than one A4 page, slice it vertically across multiple PDF pages
-      // instead of shrinking the entire long canvas into a narrow portrait strip.
-      const pageSliceHeight = Math.max(1, Math.floor(canvas.width * pageHeight / pageWidth));
-      const sheetRect = sheets[index].getBoundingClientRect();
-      const canvasScale = canvas.width / Math.max(1, sheetRect.width);
-      const canvasContext = canvas.getContext('2d');
-      let effectiveHeight = canvas.height;
-      if (canvasContext) {
-        const pixels = canvasContext.getImageData(0, 0, canvas.width, canvas.height).data;
-        let renderedBottom = 0;
-        outer: for (let y = canvas.height - 1; y >= 0; y -= 1) {
-          for (let x = 0; x < canvas.width; x += 2) {
-            const offset = (y * canvas.width + x) * 4;
-            if (pixels[offset + 3] > 0 && (pixels[offset] < 248 || pixels[offset + 1] < 248 || pixels[offset + 2] < 248)) {
-              renderedBottom = y + 1;
-              break outer;
-            }
-          }
-        }
-        if (renderedBottom) effectiveHeight = Math.min(canvas.height, renderedBottom + Math.round(24 * canvasScale));
-      }
+      const sheet = sheets[index];
+      const sheetRect = sheet.getBoundingClientRect();
+      const pageSliceHeight = Math.floor(sheetRect.width * pageHeight / pageWidth);
+      const content = sheet.querySelector('.rendered-document')!;
+      const effectiveHeight = Math.ceil(content.getBoundingClientRect().bottom - sheetRect.top + 24);
       const detailBlocks = Array.from(sheets[index].querySelectorAll<HTMLElement>('.merged-detail-record'));
       const breakElements = detailBlocks.length
         ? detailBlocks
         : Array.from(sheets[index].querySelectorAll<HTMLElement>('tr'));
       const safeBreaks = breakElements
-        .map(element => Math.round((element.getBoundingClientRect().bottom - sheetRect.top) * canvasScale))
+        .map(element => Math.round((element.getBoundingClientRect().bottom - sheetRect.top)))
         .filter(position => position > 0 && position < effectiveHeight)
         .sort((left, right) => left - right);
 
       for (let sourceY = 0; sourceY < effectiveHeight;) {
-        // html2canvas can leave a few white pixels after an exact A4 sheet.
-        // Ignore that rounding tail so exports do not gain a blank final page.
-        if (sourceY > 0 && effectiveHeight - sourceY <= Math.ceil(canvasScale * 4)) break;
+        if (sourceY > 0 && effectiveHeight - sourceY <= 4) break;
         const idealEnd = Math.min(sourceY + pageSliceHeight, effectiveHeight);
         let pageEnd = idealEnd;
         if (idealEnd < effectiveHeight) {
@@ -1103,17 +1076,20 @@ const exportPdf = async () => {
           const safeEnd = [...safeBreaks].reverse().find(position => position <= idealEnd && position >= minimumUsefulEnd);
           if (safeEnd) pageEnd = safeEnd;
         }
-        const sliceHeight = Math.max(1, pageEnd - sourceY);
-        const slice = document.createElement('canvas');
-        slice.width = canvas.width;
-        slice.height = sliceHeight;
-        const context = slice.getContext('2d');
-        if (!context) throw new Error('无法创建 PDF 页面画布');
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, slice.width, slice.height);
-        context.drawImage(canvas, 0, sourceY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+        const sliceHeight = pageEnd - sourceY;
+        const slice = await html2canvas(sheet, {
+          y: sourceY,
+          width: sheetRect.width,
+          height: sliceHeight,
+          scale: 3,
+          backgroundColor: '#fff',
+          useCORS: true,
+          imageTimeout: 20000,
+          logging: false,
+        });
+        if (!slice.width || !slice.height) throw new Error('无法渲染 PDF 页面');
         if (pdfPageCount > 0) pdf.addPage('a4', landscape ? 'landscape' : 'portrait');
-        const renderedHeight = sliceHeight * pageWidth / canvas.width;
+        const renderedHeight = sliceHeight * pageWidth / sheetRect.width;
         pdf.addImage(slice.toDataURL('image/jpeg', 0.98), 'JPEG', 0, 0, pageWidth, renderedHeight, undefined, 'MEDIUM');
         pdfPageCount += 1;
         sourceY = pageEnd;
