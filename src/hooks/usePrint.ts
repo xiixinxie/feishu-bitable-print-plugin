@@ -300,7 +300,7 @@ const usePrint = () => {
       };
       const [header, details] = await Promise.all([
         parentId ? readRow(parentId) : undefined,
-        Promise.all((parentId ? recordIds : recordIds.slice(0, 200)).map(readRow)),
+        Promise.all((parentId || editorHtml.value.includes('purchase-order-template') ? recordIds : recordIds.slice(0, 200)).map(readRow)),
       ]);
       if (header && !outsourcingNumber(header)) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
       outsourcingHeader.value = header;
@@ -556,7 +556,7 @@ const usePrint = () => {
     return Boolean(root.querySelector('table[data-record-layout="detail"], table.detail-table'));
   });
 
-  const renderMergedHtml = () => {
+  const renderMergedHtml = (sourceRows = rows.value, orderSuffix = '') => {
     const root = document.createElement('div');
     root.innerHTML = editorHtml.value;
     const repeatingRow = root.querySelector<HTMLTableRowElement>('tr[data-record-repeat="true"]')
@@ -564,7 +564,7 @@ const usePrint = () => {
         Boolean(tableRow.querySelector('[data-token-kind="field"]:not([data-parent-id])')),
       );
     if (repeatingRow) {
-      rows.value.forEach((row, index) => {
+      sourceRows.forEach((row, index) => {
         const clone = repeatingRow.cloneNode(true) as HTMLTableRowElement;
         clone.dataset.printRecordRow = 'true';
         clone.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, row, index + 1));
@@ -574,8 +574,15 @@ const usePrint = () => {
     }
     const firstRow = root.querySelector('.outsourcing-order-template') && outsourcingHeader.value
       ? outsourcingHeader.value
-      : rows.value[0] || emptyRow;
-    root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, firstRow, 1));
+      : sourceRows[0] || emptyRow;
+    root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => {
+      if (orderSuffix && token.dataset.tokenKind === 'order-number') {
+        if (!automaticOrderNumber.value) automaticOrderNumber.value = generateOrderNumber();
+        token.replaceWith(automaticOrderNumber.value + orderSuffix);
+      } else {
+        replaceToken(token, firstRow, 1);
+      }
+    });
     if (root.querySelector('.outsourcing-order-template') && outsourcingSelected.value) {
       const orderCell = root.querySelector('[data-variable-label="加工单号"]');
       const header = outsourcingHeader.value;
@@ -619,7 +626,7 @@ const usePrint = () => {
   return {
     tableName, fieldList, linkedGroups, rows, templates, selectedTemplateId, templateName, editorHtml,
     orientation, outputMode, imageWidthMm, imageHeightMm, imageFit,
-    printScope, loading, connectionReady, errorMessage, previewPages, isDetailTemplate,
+    printScope, loading, connectionReady, errorMessage, previewPages, isDetailTemplate, renderMergedHtml,
     init, refreshFields, loadRows, loadLinkedFields, isLinkField, isMultiLink, createTemplate, openTemplate,
     saveTemplate, deleteTemplate, exportTemplates, importTemplates, notify,
   };

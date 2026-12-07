@@ -5,12 +5,12 @@ import {
   Menu, Picture, Plus, Printer, Refresh, Search, Tickets, Upload,
 } from '@element-plus/icons-vue';
 import usePrint from './hooks/usePrint';
-import type { FieldMetaLite } from './types';
+import type { FieldMetaLite, PrintRow } from './types';
 
 const {
   tableName, fieldList, linkedGroups, rows, templates, templateName, editorHtml, orientation, outputMode,
   imageWidthMm, imageHeightMm, imageFit,
-  printScope, loading, connectionReady, errorMessage, previewPages, init, refreshFields, loadRows, loadLinkedFields,
+  printScope, loading, connectionReady, errorMessage, previewPages, init, refreshFields, loadRows, loadLinkedFields, renderMergedHtml,
   isLinkField, isMultiLink, createTemplate, openTemplate, saveTemplate, deleteTemplate,
   exportTemplates, importTemplates, notify,
 } = usePrint();
@@ -988,7 +988,7 @@ const preparePdfImages = async (root: HTMLElement, objectUrls: string[]) => {
   if (failures) throw new Error(`${failures} 张图片未能读取，请刷新表格记录后重试`);
 };
 
-const getPdfExportName = () => {
+const getPdfExportName = (exportRows = rows.value, supplierBatch = false) => {
   if (isOutsourcingTemplate.value) {
     const productionField = purchaseField('生产单号', '主单号', '单号');
     const productionOrders = productionField
@@ -999,12 +999,12 @@ const getPdfExportName = () => {
   }
   if (isPurchaseTemplate.value) {
     const productionField = purchaseField('生产单号', '主单号', '款式明细', '单号');
-    const supplierField = purchaseField('供应商', '厂商名称', '受托方（加工厂）', '受托方');
+    const supplierField = purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
     const productionOrders = productionField
-      ? [...new Set(rows.value.map(row => row.values[productionField.id]?.text?.trim()).filter(Boolean))]
+      ? [...new Set(exportRows.map(row => row.values[productionField.id]?.text?.trim()).filter(Boolean))]
       : [];
     const supplierName = supplierField
-      ? rows.value.find(row => row.values[supplierField.id]?.text?.trim())?.values[supplierField.id]?.text?.trim() || ''
+      ? exportRows.find(row => row.values[supplierField.id]?.text?.trim())?.values[supplierField.id]?.text?.trim() || ''
       : '';
     const supplierShortName = supplierName
       .replace(/^(?:中国)?(?:广东省)?(?:东莞市|深圳市|广州市|惠州市|佛山市|中山市|珠海市)/, '')
@@ -1014,6 +1014,7 @@ const getPdfExportName = () => {
     const productionLabel = productionOrders.length > 1
       ? `${productionOrders[0]}等${productionOrders.length}个生产单号`
       : productionOrders[0] || '未命名单号';
+    if (supplierBatch) return `${productionLabel}-${supplierShortName || supplierName}`;
     if (supplierShortName) return `${productionLabel}-${supplierShortName}-材料采购单`;
     return `${productionLabel}-材料采购单`;
   }
@@ -1062,7 +1063,29 @@ const updatePreviewPageCount = () => {
   previewPageCount.value = sheets.reduce((total, sheet) => total + getSheetSlices(sheet).length, 0);
 };
 
-const exportPdf = async () => {
+const getSupplierGroups = () => {
+  const field = purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
+  if (!field) throw new Error('请先确认表格中有供应商字段');
+  if (!rows.value.length) throw new Error('请先选择采购记录');
+  const groups = new Map<string, PrintRow[]>();
+  let invalid = 0;
+  for (const row of rows.value) {
+    const supplier = row.values[field.id];
+    const name = supplier?.text.trim();
+    if (!name || (supplier.recordIds?.length ?? 0) > 1) {
+      invalid += 1;
+      continue;
+    }
+    const key = supplier.recordIds?.[0] ? `id:${supplier.recordIds[0]}` : `name:${name}`;
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  if (invalid) throw new Error(`有 ${invalid} 条采购记录未填写唯一供应商，请补齐后再导出`);
+  return [...groups.values()];
+};
+
+const exportPdf = async (bySupplier = false) => {
   if (pdfExporting.value || (previewMode.value && (loading.value || errorMessage.value))) return;
   pdfExporting.value = true;
   let stage: HTMLDivElement | null = null;
@@ -1079,49 +1102,78 @@ const exportPdf = async () => {
     const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')]);
     const landscape = orientation.value === 'landscape';
     const pageWidth = landscape ? 297 : 210;
-    const pdf = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4', compress: true });
+    const groups = bySupplier ? getSupplierGroups() : [];
+    const documents = bySupplier
+      ? groups.map((group, index) => ({
+        name: getPdfExportName(group, true),
+        pages: [renderMergedHtml(group, groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '')],
+      }))
+      : [{ name: getPdfExportName(), pages: previewPages.value }];
+    const files: Record<string, Uint8Array> = Object.create(null);
 
     stage = document.createElement('div');
     stage.style.cssText = 'position:fixed;left:-20000px;top:0;background:#fff;z-index:-1;';
-    previewPages.value.forEach(html => {
-      const sheet = document.createElement('section');
-      sheet.className = `print-sheet preview-sheet ${orientation.value}`;
-      sheet.style.margin = '0';
-      const content = document.createElement('div');
-      content.className = 'rendered-document';
-      content.innerHTML = html;
-      sheet.appendChild(content);
-      stage!.appendChild(sheet);
-    });
     document.body.appendChild(stage);
-    await preparePdfImages(stage, objectUrls);
-    await waitForImages(stage);
+    for (const doc of documents) {
+      const pdf = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4', compress: true });
+      doc.pages.forEach(html => {
+        const sheet = document.createElement('section');
+        sheet.className = `print-sheet preview-sheet ${orientation.value}`;
+        sheet.style.margin = '0';
+        const content = document.createElement('div');
+        content.className = 'rendered-document';
+        content.innerHTML = html;
+        sheet.appendChild(content);
+        stage!.appendChild(sheet);
+      });
+      await preparePdfImages(stage, objectUrls);
+      await waitForImages(stage);
 
-    const sheets = Array.from(stage.querySelectorAll<HTMLElement>('.print-sheet'));
-    let pdfPageCount = 0;
-    for (const sheet of sheets) {
-      const sheetWidth = sheet.getBoundingClientRect().width;
-      for (const { sourceY, height: sliceHeight } of getSheetSlices(sheet)) {
-        const slice = await html2canvas(sheet, {
-          y: sourceY,
-          width: sheetWidth,
-          height: sliceHeight,
-          scale: 3,
-          backgroundColor: '#fff',
-          useCORS: true,
-          imageTimeout: 20000,
-          logging: false,
-        });
-        if (!slice.width || !slice.height) throw new Error('无法渲染 PDF 页面');
-        if (pdfPageCount > 0) pdf.addPage('a4', landscape ? 'landscape' : 'portrait');
-        const renderedHeight = sliceHeight * pageWidth / sheetWidth;
-        pdf.addImage(slice.toDataURL('image/jpeg', 0.98), 'JPEG', 0, 0, pageWidth, renderedHeight, undefined, 'MEDIUM');
-        pdfPageCount += 1;
+      const sheets = Array.from(stage.querySelectorAll<HTMLElement>('.print-sheet'));
+      let pdfPageCount = 0;
+      for (const sheet of sheets) {
+        const sheetWidth = sheet.getBoundingClientRect().width;
+        for (const { sourceY, height: sliceHeight } of getSheetSlices(sheet)) {
+            const slice = await html2canvas(sheet, {
+              y: sourceY,
+              width: sheetWidth,
+              height: sliceHeight,
+              scale: 3,
+              backgroundColor: '#fff',
+              useCORS: true,
+              imageTimeout: 20000,
+              logging: false,
+            });
+            if (!slice.width || !slice.height) throw new Error('无法渲染 PDF 页面');
+            if (pdfPageCount > 0) pdf.addPage('a4', landscape ? 'landscape' : 'portrait');
+            const renderedHeight = sliceHeight * pageWidth / sheetWidth;
+            pdf.addImage(slice.toDataURL('image/jpeg', 0.98), 'JPEG', 0, 0, pageWidth, renderedHeight, undefined, 'MEDIUM');
+            pdfPageCount += 1;
+        }
       }
+      const safeName = doc.name.replace(/[\\/:*?"<>|]/g, '-');
+      if (documents.length === 1) {
+        pdf.save(`${safeName}.pdf`);
+        notify(`PDF 已导出，共 ${pdfPageCount} 页`);
+      } else {
+        let fileName = `${safeName}.pdf`;
+        for (let index = 2; files[fileName]; index += 1) fileName = `${safeName}-${index}.pdf`;
+        files[fileName] = new Uint8Array(pdf.output('arraybuffer'));
+      }
+      stage.replaceChildren();
+      objectUrls.splice(0).forEach(url => URL.revokeObjectURL(url));
     }
-    const safeName = getPdfExportName().replace(/[\\/:*?"<>|]/g, '-');
-    pdf.save(`${safeName}.pdf`);
-    notify(`PDF 已导出，共 ${pdfPageCount} 页`);
+    if (documents.length > 1) {
+      const { zipSync } = await import('fflate');
+      const bytes = zipSync(files, { level: 0 });
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/zip' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = '采购单-按供应商.zip';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      notify(`已导出 ${documents.length} 份采购单`);
+    }
   } catch (error) {
     notify(error instanceof Error ? `PDF 导出失败：${error.message}` : 'PDF 导出失败，请重试', 'error');
   } finally {
@@ -1259,7 +1311,8 @@ const handleImport = async (file?: File) => {
         </el-select>
         <el-button :loading="loading" @click="loadRows"><el-icon><Refresh /></el-icon></el-button>
         <el-button @click="showPreview">预览</el-button>
-        <el-button :loading="pdfExporting" @click="exportPdf"><el-icon><Download /></el-icon>导出 PDF</el-button>
+        <el-button :loading="pdfExporting" @click="exportPdf()"><el-icon><Download /></el-icon>导出 PDF</el-button>
+        <el-button v-if="isPurchaseTemplate" :disabled="loading" :loading="pdfExporting" @click="exportPdf(true)">按供应商导出</el-button>
         <el-button type="primary" @click="openSave">保存</el-button>
       </div>
 
@@ -1412,7 +1465,8 @@ const handleImport = async (file?: File) => {
       <div class="preview-actions">
         <span>{{ rows.length }} 条记录 · {{ loading ? '正在计算页数' : `${previewPageCount} 页` }} · {{ orientation === 'portrait' ? 'A4 纵向' : 'A4 横向' }}</span>
         <div>
-          <el-button :loading="pdfExporting" @click="exportPdf"><el-icon><Download /></el-icon>导出 PDF</el-button>
+          <el-button :loading="pdfExporting" @click="exportPdf()"><el-icon><Download /></el-icon>导出 PDF</el-button>
+          <el-button v-if="isPurchaseTemplate" :disabled="loading || !!errorMessage" :loading="pdfExporting" @click="exportPdf(true)">按供应商导出</el-button>
           <el-button type="primary" :disabled="loading || !!errorMessage" @click="printPreview"><el-icon><Printer /></el-icon>打印</el-button>
         </div>
       </div>
