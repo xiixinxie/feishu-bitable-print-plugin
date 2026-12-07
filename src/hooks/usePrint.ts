@@ -171,7 +171,12 @@ const usePrint = () => {
         const raw = await table.getCellValue(field.id, recordId) as { recordIds?: string[]; record_ids?: string[] } | null;
         return { text: await table.getCellString(field.id, recordId), recordIds: raw?.recordIds || raw?.record_ids || [] };
       }
-      return { text: await table.getCellString(field.id, recordId) };
+      const text = await table.getCellString(field.id, recordId).catch(() => '');
+      if (!text && field.type === 1005) {
+        const raw = await table.getCellValue(field.id, recordId);
+        return { text: typeof raw === 'string' ? raw : String(raw?.value ?? '') };
+      }
+      return { text };
     } catch { return { text: '' }; }
   };
 
@@ -225,12 +230,28 @@ const usePrint = () => {
 
       let parentId: string | undefined;
       if (printScope.value === 'selected' && recordIds.length === 1 && editorHtml.value.includes('outsourcing-order-template')) {
-        const grid = view as typeof view & { getChildRecordIdList?: (id: string) => Promise<string[] | undefined> };
-        const children = await grid.getChildRecordIdList?.(recordIds[0]);
-        if (children?.length) {
-          parentId = recordIds[0];
-          recordIds = [...new Set(children)].filter(id => id !== parentId);
+        parentId = recordIds[0];
+        const grid = view as typeof view & {
+          getChildRecordIdList?: (id: string) => Promise<string[] | undefined>;
+          getChildRecordIdListByPage?: (params: { parentRecordId: string; pageToken: number; pageSize: number }) =>
+            Promise<{ recordIds?: string[]; hasMore?: boolean; pageToken?: number }>;
+        };
+        let children: string[] = [];
+        if (grid.getChildRecordIdListByPage) {
+          let pageToken = 0;
+          const visitedPages = new Set<number>();
+          while (!visitedPages.has(pageToken)) {
+            visitedPages.add(pageToken);
+            const result = await grid.getChildRecordIdListByPage({ parentRecordId: parentId, pageToken, pageSize: 100 });
+            children.push(...(result?.recordIds || []));
+            if (!result?.hasMore) break;
+            if (result.pageToken == null || visitedPages.has(result.pageToken)) throw new Error('飞书子记录分页未返回完整结果，请重新预览');
+            pageToken = result.pageToken;
+          }
         }
+        if (!children.length) children = (await grid.getChildRecordIdList?.(parentId)) || [];
+        recordIds = [...new Set(children)].filter(id => id && id !== parentId);
+        if (!recordIds.length) throw new Error('飞书未返回这条父记录的产品明细。请在表格视图展开父记录，仅勾选父记录后重试');
       }
 
       const readRow = async (recordId: string): Promise<PrintRow> => {
@@ -256,6 +277,13 @@ const usePrint = () => {
         parentId ? readRow(parentId) : undefined,
         Promise.all((parentId ? recordIds : recordIds.slice(0, 200)).map(readRow)),
       ]);
+      if (header) {
+        const numberField = ['加工单', '加工单号', '合同编号', '委外单号']
+          .map(name => fieldList.value.find(field => field.name.trim() === name))
+          .find(field => field && header.values[field.id]?.text.trim());
+        const headerNumber = numberField ? header.values[numberField.id].text.trim() : '';
+        if (!headerNumber) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
+      }
       outsourcingHeader.value = header;
       rows.value = details;
     } catch (error) {
@@ -529,6 +557,14 @@ const usePrint = () => {
       ? outsourcingHeader.value
       : rows.value[0] || emptyRow;
     root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, firstRow, 1));
+    if (firstRow === outsourcingHeader.value) {
+      const orderCell = root.querySelector('[data-variable-label="加工单号"]');
+      const number = ['加工单', '加工单号', '合同编号', '委外单号']
+        .map(name => fieldList.value.find(field => field.name.trim() === name))
+        .map(field => field && firstRow.values[field.id]?.text.trim())
+        .find(Boolean);
+      if (orderCell && number) orderCell.textContent = number;
+    }
     replaceColumnSumTokens(root);
     replaceUppercaseAmountTokens(root);
     return root.innerHTML;
