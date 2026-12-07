@@ -43,6 +43,7 @@ const usePrint = () => {
   let selectionRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let stopSelectionListener: (() => void) | undefined;
   let refreshPromise: Promise<boolean> | null = null;
+  const linkedNames = new Map<string, Promise<string>>();
 
   const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -173,8 +174,27 @@ const usePrint = () => {
         return { text: '', images };
       }
       if (isLinkField(field)) {
-        const raw = await table.getCellValue(field.id, recordId) as { recordIds?: string[]; record_ids?: string[] } | null;
-        return { text: await table.getCellString(field.id, recordId), recordIds: raw?.recordIds || raw?.record_ids || [] };
+        const raw = await table.getCellValue(field.id, recordId).catch(() => null) as {
+          text?: string; tableId?: string; table_id?: string; recordIds?: string[]; record_ids?: string[];
+        } | null;
+        const recordIds = [...new Set(raw?.recordIds?.length ? raw.recordIds : raw?.record_ids || [])];
+        const text = raw?.text?.trim() || await table.getCellString(field.id, recordId).catch(() => '');
+        const linkedTableId = raw?.tableId || raw?.table_id || field.property?.tableId;
+        const supplier = /^(供应商|供应商名称|厂商名称|厂商|受托方(?:[（(]加工厂[）)])?|加工厂|外发厂)$/.test(field.name.trim());
+        if (!recordIds.length || !linkedTableId || !sdk.value || (text && (recordIds.length === 1 || !supplier))) return { text, recordIds };
+
+        const recordNames = await Promise.all(recordIds.map(id => {
+          const key = `${linkedTableId}:${id}`;
+          if (!linkedNames.has(key)) {
+            linkedNames.set(key, (async () => {
+              const target = await sdk.value!.bitable.base.getTableById(linkedTableId);
+              const primary = (await target.getFieldMetaList()).find(meta => 'isPrimary' in meta && meta.isPrimary);
+              return primary ? await target.getCellString(primary.id, id) : '';
+            })().catch(() => ''));
+          }
+          return linkedNames.get(key)!;
+        }));
+        return { text: text || recordNames.filter(Boolean).join('、'), recordIds, recordNames };
       }
       const text = await table.getCellString(field.id, recordId).catch(() => '');
       if (!text && field.type === 1005) {
@@ -203,6 +223,7 @@ const usePrint = () => {
   const loadRows = async () => {
     if (!sdk.value) return;
     loading.value = true;
+    linkedNames.clear();
     errorMessage.value = '';
     outsourcingHeader.value = undefined;
     outsourcingSelected.value = false;
@@ -559,6 +580,10 @@ const usePrint = () => {
   const renderMergedHtml = (sourceRows = rows.value, orderSuffix = '', useGroupHeader = false) => {
     const root = document.createElement('div');
     root.innerHTML = editorHtml.value;
+    const purchase = Boolean(root.querySelector('.purchase-order-template'));
+    const remarkField = purchase
+      ? fieldList.value.find(field => field.name.trim() === '备注') || fieldList.value.find(field => field.name.trim() === '采购备注')
+      : undefined;
     const repeatingRow = root.querySelector<HTMLTableRowElement>('tr[data-record-repeat="true"]')
       || Array.from(root.querySelectorAll<HTMLTableRowElement>('tr')).find(tableRow =>
         Boolean(tableRow.querySelector('[data-token-kind="field"]:not([data-parent-id])')),
@@ -567,6 +592,17 @@ const usePrint = () => {
       sourceRows.forEach((row, index) => {
         const clone = repeatingRow.cloneNode(true) as HTMLTableRowElement;
         clone.dataset.printRecordRow = 'true';
+        if (purchase) {
+          const remarkCell = clone.querySelector('[data-variable-label="备注/图片"]');
+          if (remarkCell) {
+            remarkCell.querySelectorAll<HTMLElement>('[data-token-kind="field"]').forEach(token => {
+              const field = fieldList.value.find(item => item.id === token.dataset.fieldId);
+              if (field?.type !== FIELD_ATTACHMENT) token.remove();
+            });
+            const remark = remarkField && row.values[remarkField.id]?.text;
+            if (remark?.trim()) remarkCell.prepend(document.createTextNode(remark + ' '));
+          }
+        }
         clone.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, row, index + 1));
         repeatingRow.before(clone);
       });
@@ -583,6 +619,11 @@ const usePrint = () => {
         replaceToken(token, firstRow, 1);
       }
     });
+    if (purchase && useGroupHeader) {
+      const supplier = fieldList.value.find(field => field.name.trim() === '供应商');
+      const supplierCell = root.querySelector('[data-variable-label="厂商名称"]');
+      if (supplierCell && supplier) supplierCell.textContent = firstRow.values[supplier.id]?.text || '';
+    }
     if (root.querySelector('.outsourcing-order-template') && (outsourcingSelected.value || useGroupHeader)) {
       const orderCell = root.querySelector('[data-variable-label="加工单号"]');
       const header = outsourcingHeader.value;

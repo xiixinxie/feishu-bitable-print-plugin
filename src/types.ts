@@ -16,7 +16,7 @@ export type LinkedFieldGroup = {
   loading?: boolean;
 };
 
-export type PrintCell = { text: string; images?: string[]; recordIds?: string[] };
+export type PrintCell = { text: string; images?: string[]; recordIds?: string[]; recordNames?: string[] };
 
 export type PrintRow = {
   recordId: string;

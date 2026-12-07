@@ -284,7 +284,7 @@ const linkedSupplierToken = (aliases: string[], supplierField?: FieldMetaLite) =
 
 const ensurePurchaseTemplateDefaults = async () => {
   if (!isPurchaseTemplate.value || !editorRef.value) return;
-  const supplierField = purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
+  const supplierField = purchaseField('供应商', '供应商名称', '厂商名称', '厂商');
   if (supplierField && isLinkField(supplierField)) await loadLinkedFields(supplierField);
   const defaults: Array<[string, string]> = [
     ['订购单号', tokenHtml('订购单号', 'order-number')],
@@ -428,7 +428,7 @@ const createOutsourcingTemplate = async () => {
 
 const createPurchaseTemplate = async () => {
   if (!fieldList.value.length) await refreshFields();
-  const supplierField = purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
+  const supplierField = purchaseField('供应商', '供应商名称', '厂商名称', '厂商');
   if (supplierField && isLinkField(supplierField)) await loadLinkedFields(supplierField);
   createTemplate();
   templateName.value = 'HUATOP 采购订购单';
@@ -449,7 +449,9 @@ const createPurchaseTemplate = async () => {
   const amount = purchaseToken('总价', ['采购总价', '采购金额', '总价', '总金额', '金额']);
   const orderDate = purchaseToken('下单日期', ['下单日期', '采购日期', '订购日期']);
   const deliveryDate = purchaseToken('要求交期', ['要求交期', '交货日期', '交期']);
-  const remark = purchaseToken('备注', ['费用备注', '采购备注', '备注']);
+  const remarkField = fieldList.value.find(field => field.name.trim() === '备注')
+    || fieldList.value.find(field => field.name.trim() === '采购备注');
+  const remark = remarkField ? tokenHtml('备注', 'field', remarkField.id) : '';
   const picture = purchaseToken('图片', ['产品图片', '材料图片', '图片', '附件']);
   const detailCells = [orderType, productionOrder, specification, color, material, quantity, unit, unitPrice, amount, orderDate, deliveryDate, `${remark}${picture}`]
     .map((token, index) => `<td class="purchase-detail-cell" data-variable-label="${['订单类型','生产单号','尺寸/规格','颜色','材料名称','数量','单位','单价','金额','下单日期','要求交期','备注/图片'][index]}">${token}</td>`)
@@ -469,7 +471,7 @@ const createPurchaseTemplate = async () => {
       <table class="purchase-meta-table">
         <tbody>
           <tr><th>订购单号：</th><td class="purchase-variable" data-variable-label="订购单号">${tokenHtml('订购单号', 'order-number')}</td><th>订购日期：</th><td class="purchase-variable" data-variable-label="订购日期">${purchaseToken('订购日期', ['订购日期','采购日期','下单日期'], 'date')}</td></tr>
-          <tr><th>厂商名称：</th>${purchaseVariableCell('厂商名称', ['厂商名称','供应商名称','供应商','厂商'])}<th>交货地点：</th>${purchaseVariableCell('交货地点', ['交货地点','送货地址','收货地址','交货地址'])}</tr>
+          <tr><th>厂商名称：</th>${purchaseVariableCell('厂商名称', ['供应商','供应商名称','厂商名称','厂商'])}<th>交货地点：</th>${purchaseVariableCell('交货地点', ['交货地点','送货地址','收货地址','交货地址'])}</tr>
           <tr><th>联系人：</th><td class="purchase-variable" data-variable-label="联系人">${purchaseToken('联系人', ['供应商联系人','联系人']) || linkedSupplierToken(['联系人','联络人','业务联系人'], supplierField)}</td><th>付款方式：</th>${purchaseVariableCell('付款方式', ['付款方式','结算方式'])}</tr>
           <tr><th>联系电话：</th><td class="purchase-variable" data-variable-label="联系电话">${purchaseToken('联系电话', ['联系电话','手机号','电话']) || linkedSupplierToken(['联系电话','手机号码','手机号','电话'], supplierField)}</td><th>税费 / 运费：</th>${purchaseVariableCell('税费 / 运费', ['税费运费','税费','运费'])}</tr>
         </tbody>
@@ -1072,7 +1074,7 @@ const updatePreviewPageCount = () => {
 
 const getSupplierField = () => isOutsourcingTemplate.value
   ? purchaseField('受托方加工厂', '受托方', '加工厂', '外发厂', '供应商')
-  : purchaseField('供应商名称', '供应商', '厂商名称', '厂商');
+  : purchaseField('供应商', '供应商名称', '厂商名称', '厂商');
 
 const getSupplierGroups = () => {
   const field = getSupplierField();
@@ -1080,20 +1082,30 @@ const getSupplierGroups = () => {
   if (!field) throw new Error(`请先确认表格中有${label}字段`);
   if (!rows.value.length) throw new Error('请先选择要导出的记录');
   const groups = new Map<string, PrintRow[]>();
-  let invalid = 0;
+  let missing = 0;
   for (const row of rows.value) {
     const supplier = row.values[field.id];
     const name = supplier?.text.trim();
-    if (!name || (supplier.recordIds?.length ?? 0) > 1) {
-      invalid += 1;
+    const ids = supplier?.recordIds || [];
+    const names = ids.length > 1 ? supplier.recordNames : [name];
+    if (!names?.length || names.some(value => !value?.trim())) {
+      missing += 1;
       continue;
     }
-    const key = supplier.recordIds?.[0] ? `id:${supplier.recordIds[0]}` : `name:${name}`;
-    const group = groups.get(key) ?? [];
-    group.push(row);
-    groups.set(key, group);
+    for (const [index, supplierName] of names.entries()) {
+      const id = ids[index];
+      const key = id ? `id:${id}` : `name:${supplierName}`;
+      const group = groups.get(key) ?? [];
+      const related = row.linkedRows[field.id]?.find(item => item.recordId === id);
+      group.push(ids.length > 1 ? {
+        ...row,
+        values: { ...row.values, [field.id]: { text: supplierName!, recordIds: [id] } },
+        linkedValues: { ...row.linkedValues, [field.id]: related?.values || {} },
+      } : row);
+      groups.set(key, group);
+    }
   }
-  if (invalid) throw new Error(`有 ${invalid} 条记录未填写唯一${label}，请补齐后再导出`);
+  if (missing) throw new Error(`「${field.name}」列有 ${missing} 条记录未读取到完整${label}名称，请核对后再导出`);
   return [...groups.values()];
 };
 
@@ -1106,7 +1118,7 @@ const getSupplierZipName = () => {
   const dateParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(new Date());
-  const date = ['year', 'month', 'day'].map(type => dateParts.find(part => part.type === type)?.value).join('-');
+  const date = ['year', 'month', 'day'].map(type => dateParts.find(part => part.type === type)?.value).join('');
   const label = isOutsourcingTemplate.value ? '委外加工单' : '采购单';
   return `${orderLabel.replace(/[\\/:*?"<>|]/g, '-')}-${label}-${date}.zip`;
 };
@@ -1132,7 +1144,7 @@ const exportPurchaseExcel = async () => {
       let fileName = `${name}.xlsx`;
       for (let suffix = 2; files[fileName]; suffix += 1) fileName = `${name}-${suffix}.xlsx`;
       const suffix = groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '';
-      files[fileName] = buildPurchaseXlsx(renderMergedHtml(group, suffix));
+      files[fileName] = buildPurchaseXlsx(renderMergedHtml(group, suffix, true));
     }
     if (groups.length === 1) {
       const [name, bytes] = Object.entries(files)[0];
@@ -1170,7 +1182,7 @@ const exportPdf = async (bySupplier = false) => {
     const documents = bySupplier
       ? groups.map((group, index) => ({
         name: getPdfExportName(group, true),
-        pages: [renderMergedHtml(group, groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '', isOutsourcingTemplate.value)],
+        pages: [renderMergedHtml(group, groups.length > 1 ? `-${String(index + 1).padStart(2, '0')}` : '', true)],
       }))
       : [{ name: getPdfExportName(), pages: previewPages.value }];
     const files: Record<string, Uint8Array> = Object.create(null);
