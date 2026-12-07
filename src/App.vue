@@ -1024,6 +1024,10 @@ const exportPdf = async () => {
   let stage: HTMLDivElement | null = null;
   const objectUrls: string[] = [];
   try {
+    if (!previewMode.value && connectionReady.value) {
+      await showPreview();
+      if (!connectionReady.value) return;
+    }
     syncEditor(true);
     // Export the exact rows already visible in preview. Re-reading Feishu here can
     // hang on a slow SDK call and can make the PDF differ from the preview.
@@ -1088,6 +1092,10 @@ const exportPdf = async () => {
           logging: false,
         });
         if (!slice.width || !slice.height) throw new Error('无法渲染 PDF 页面');
+        if (pdfPageCount > 0 && pageEnd === effectiveHeight) {
+          const pixels = slice.getContext('2d')?.getImageData(0, 0, slice.width, slice.height).data;
+          if (pixels && !pixels.some((value, index) => index % 4 !== 3 && value < 250)) break;
+        }
         if (pdfPageCount > 0) pdf.addPage('a4', landscape ? 'landscape' : 'portrait');
         const renderedHeight = sliceHeight * pageWidth / sheetRect.width;
         pdf.addImage(slice.toDataURL('image/jpeg', 0.98), 'JPEG', 0, 0, pageWidth, renderedHeight, undefined, 'MEDIUM');
@@ -1223,7 +1231,7 @@ const handleImport = async (file?: File) => {
         </el-popover>
         <el-button text title="分割线" @click="addDivider">—</el-button>
         <div class="toolbar-spacer" />
-        <el-select v-model="printScope" size="small" style="width: 132px" @change="loadRows">
+        <el-select v-model="printScope" size="small" style="width: 132px">
           <el-option label="当前筛选视图" value="visible" /><el-option label="当前选中记录" value="selected" />
         </el-select>
         <el-select v-model="outputMode" size="small" style="width: 118px">

@@ -249,9 +249,8 @@ const usePrint = () => {
 
   const init = async () => {
     await readSavedTemplates();
-    const connected = await refreshFields();
+    await refreshFields();
     watchContextChanges();
-    if (connected) await loadRows();
   };
 
   const createTemplate = () => {
