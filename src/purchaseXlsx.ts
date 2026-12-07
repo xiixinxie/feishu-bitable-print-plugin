@@ -23,9 +23,9 @@ const styles = `<styleSheet xmlns="${sheetNs}">
     <border>${['left', 'right', 'top', 'bottom'].map(edge => `<${edge} style="thin"><color rgb="FFCBD5E1"/></${edge}>`).join('')}<diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="11">
-    ${[[0,0,0,0,'left'], [0,0,1,0,'left'], [1,2,1,0,'left'], [2,3,1,0,'center'], [3,0,0,0,'center'], [0,0,1,2,'right'], [1,2,1,2,'right'], [0,0,1,0,'right'], [0,0,0,0,'center'], [1,2,1,0,'center'], [0,0,1,0,'center']]
-      .map(([font, fill, border, number, align]) => `<xf xfId="0" fontId="${font}" fillId="${fill}" borderId="${border}" numFmtId="${number}" applyAlignment="1" applyNumberFormat="1"><alignment horizontal="${align}" vertical="center" wrapText="1"/></xf>`).join('')}
+  <cellXfs count="12">
+    ${[[0,0,0,0,'left'], [0,0,1,0,'left'], [1,2,1,0,'left'], [2,3,1,0,'center'], [3,0,0,0,'center'], [0,0,1,2,'right'], [1,2,1,2,'right'], [0,0,1,0,'right'], [0,0,0,0,'center'], [1,2,1,0,'center'], [0,0,1,0,'center'], [0,0,1,0,'center']]
+      .map(([font, fill, border, number, align], index) => `<xf xfId="0" fontId="${font}" fillId="${fill}" borderId="${border}" numFmtId="${number}" applyAlignment="1" applyNumberFormat="1"><alignment horizontal="${align}" vertical="center" ${[5, 6, 7, 11].includes(index) ? 'wrapText="0" shrinkToFit="1"' : 'wrapText="1"'}/></xf>`).join('')}
   </cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
@@ -87,15 +87,36 @@ const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
     rows.push(`<row r="${row}" ht="${height}" customHeight="1">${xml}</row>`);
   };
   const textOf = (element: Element) => element.textContent?.replace(/\s+/g, ' ').trim() || '';
+  const measure = document.createElement('canvas').getContext('2d');
+  if (measure) measure.font = '10.67px "Arial Unicode MS", sans-serif';
+  const wrappedHeight = (text: string, column: number, span: number) => {
+    // Excel uses the merged columns' width and its own font metrics for wrapping.
+    const available = Math.max(1, widths.slice(column, column + span)
+      .reduce((sum, width) => sum + width * 6, 0) * 0.88 - 8);
+    let lines = 1;
+    let used = 0;
+    for (const character of text) {
+      const width = measure?.measureText(character).width ?? 11;
+      if (character === '\n' || used + width > available) {
+        lines += 1;
+        used = 0;
+      }
+      if (character !== '\n') used += width;
+    }
+    return lines * 13 + 5;
+  };
   for (const child of Array.from(template.children)) {
     if (child.matches('.purchase-company-header')) {
       addPictures(child, rows.length, 0);
       const headings = Array.from(child.querySelectorAll('h1,h2,p'));
       const reserve = child.querySelector('img') ? 2 : 0;
       headings.forEach(node => {
-        const cells = [{ text: textOf(node), span: columns - reserve, style: node.matches('h1') ? 4 : 8 }];
+        const contact = node.matches('p');
+        const text = contact ? textOf(node).replace(/\s*[|｜]\s*(?=TEL\s*[:：])/i, '\n') : textOf(node);
+        const cells = [{ text, span: columns - reserve, style: node.matches('h1') ? 4 : 8 }];
         if (reserve) cells.unshift({ text: '', span: reserve, style: 0 });
-        writeRow(cells, Math.max(node.matches('h1') ? 25 : 18, node.getBoundingClientRect().height * .75 + 3));
+        writeRow(cells, Math.max(node.matches('h1') ? 25 : 18, contact ? wrappedHeight(text, reserve, columns - reserve) : 0,
+          node.getBoundingClientRect().height * .75 + 3));
       });
     } else if (child instanceof HTMLTableElement) {
       for (const row of Array.from(child.rows)) {
@@ -106,20 +127,24 @@ const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
           : row.cells.length === 4 ? row.cells[1].colSpan === 3 ? [2, 6, 2, 2] : [2, 4, 2, 4]
           : Array.from(row.cells, cell => cell.colSpan * 2);
         let column = 0;
+        let height = Math.max(14, row.getBoundingClientRect().height * .75);
         const cells = Array.from(row.cells, (cell, index) => {
           addPictures(cell, rows.length, column);
-          column += spans[index];
           const text = textOf(cell);
+          if (child.matches('.purchase-terms-table, .purchase-confirm-table')) {
+            height = Math.max(height, wrappedHeight(text, column, spans[index]));
+          }
+          column += spans[index];
           const label = cell.dataset.variableLabel || '';
           const numeric = details && (section === 'TFOOT' && cell.tagName === 'TD' && /\d/.test(text)
             || section === 'TBODY' && /^(数量|金额|总价|单价)$/.test(label));
           let style = cell.tagName === 'TH' ? 2 : 1;
           if (section === 'THEAD') style = 3;
           else if (numeric) style = section === 'TFOOT' ? 6 : label === '数量' ? 7 : 5;
-          else if (details) style = section === 'TFOOT' ? 9 : 10;
+          else if (details) style = section === 'TFOOT' ? 9 : /^(下单日期|要求交期|订单类型|生产单号)$/.test(label) ? 11 : 10;
           return { text, span: spans[index], numeric, style };
         });
-        writeRow(cells, Math.max(14, row.getBoundingClientRect().height * .75));
+        writeRow(cells, height);
       }
     } else if (textOf(child)) {
       const style = child.matches('.purchase-order-title') ? 4 : child.matches('.purchase-section-title') ? 9 : 2;
@@ -132,7 +157,8 @@ const buildWorksheet = (root: HTMLElement, orientation: Orientation) => {
     <cols>${widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols>
     <sheetData>${rows.join('')}</sheetData>
     <mergeCells count="${merges.length}">${merges.map(ref => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>
-    <pageMargins left="0.75" right="0.75" top="0.75" bottom="0.25" header="0" footer="0"/>
+    <printOptions horizontalCentered="1"/>
+    <pageMargins left="0.30" right="0.30" top="0.35" bottom="0.35" header="0" footer="0"/>
     <pageSetup paperSize="9" orientation="${orientation}" fitToWidth="1" fitToHeight="0"/>
     ${pictures.length ? '<drawing r:id="rId1"/>' : ''}
   </worksheet>`;
