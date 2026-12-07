@@ -19,6 +19,7 @@ const usePrint = () => {
   const fieldList = ref<FieldMetaLite[]>([]);
   const linkedGroups = ref<Record<string, LinkedFieldGroup>>({});
   const rows = ref<PrintRow[]>([]);
+  const outsourcingHeader = ref<PrintRow>();
   const templates = ref<PrintTemplate[]>([]);
   const selectedTemplateId = ref('');
   const templateName = ref('未命名模板');
@@ -193,6 +194,7 @@ const usePrint = () => {
     if (!sdk.value) return;
     loading.value = true;
     errorMessage.value = '';
+    outsourcingHeader.value = undefined;
     try {
       const { selection, table, view } = await getCurrentContext();
       if (!fieldList.value.length || tableId.value !== table.id || viewId.value !== view.id) {
@@ -221,7 +223,17 @@ const usePrint = () => {
         orderNumberSelectionKey = nextOrderNumberKey;
       }
 
-      rows.value = await Promise.all(recordIds.slice(0, 200).map(async recordId => {
+      let parentId: string | undefined;
+      if (printScope.value === 'selected' && recordIds.length === 1 && editorHtml.value.includes('outsourcing-order-template')) {
+        const grid = view as typeof view & { getChildRecordIdList?: (id: string) => Promise<string[] | undefined> };
+        const children = await grid.getChildRecordIdList?.(recordIds[0]);
+        if (children?.length) {
+          parentId = recordIds[0];
+          recordIds = [...new Set(children)].filter(id => id !== parentId);
+        }
+      }
+
+      const readRow = async (recordId: string): Promise<PrintRow> => {
         const values: Record<string, PrintCell> = {};
         const linkedValues: Record<string, Record<string, PrintCell>> = {};
         const linkedRows: PrintRow['linkedRows'] = {};
@@ -239,7 +251,13 @@ const usePrint = () => {
           linkedValues[group.parent.id] = detailRows[0]?.values || {};
         }));
         return { recordId, values, linkedValues, linkedRows };
-      }));
+      };
+      const [header, details] = await Promise.all([
+        parentId ? readRow(parentId) : undefined,
+        Promise.all((parentId ? recordIds : recordIds.slice(0, 200)).map(readRow)),
+      ]);
+      outsourcingHeader.value = header;
+      rows.value = details;
     } catch (error) {
       connectionReady.value = false;
       errorMessage.value = error instanceof Error ? error.message : '暂时无法读取当前多维表格';
@@ -507,7 +525,9 @@ const usePrint = () => {
       });
       repeatingRow.remove();
     }
-    const firstRow = rows.value[0] || emptyRow;
+    const firstRow = root.querySelector('.outsourcing-order-template') && outsourcingHeader.value
+      ? outsourcingHeader.value
+      : rows.value[0] || emptyRow;
     root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, firstRow, 1));
     replaceColumnSumTokens(root);
     replaceUppercaseAmountTokens(root);

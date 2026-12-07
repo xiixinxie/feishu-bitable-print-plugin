@@ -326,7 +326,7 @@ const ensureOutsourcingTemplateDefaults = async () => {
   const factoryField = purchaseField('受托方加工厂', '受托方', '加工厂', '外发厂', '供应商');
   if (factoryField && isLinkField(factoryField)) await loadLinkedFields(factoryField);
   const defaults: Array<[string, string]> = [
-    ['加工单号', purchaseToken('加工单号', ['加工单号', '合同编号', '委外单号'])],
+    ['加工单号', purchaseToken('加工单号', ['加工单', '加工单号', '合同编号', '委外单号'])],
     ['受托方名称', purchaseToken('受托方名称', ['受托方加工厂', '受托方', '加工厂', '外发厂', '供应商'])],
     ['联系人', purchaseToken('联系人', ['受托方联系人', '加工厂联系人', '联系人']) || linkedFactoryToken(['联系人', '联络人', '业务联系人'], factoryField)],
     ['联系电话', purchaseToken('联系电话', ['受托方电话', '加工厂电话', '联系电话', '手机号', '电话']) || linkedFactoryToken(['联系电话', '手机号码', '手机号', '电话'], factoryField)],
@@ -383,7 +383,7 @@ const createOutsourcingTemplate = async () => {
       </div>
       <div class="purchase-order-title">委 托 外 加 工 单</div>
       <table class="purchase-meta-table"><tbody>
-        <tr><th>加工单号：</th><td class="purchase-variable" data-variable-label="加工单号">${purchaseToken('加工单号', ['加工单号','合同编号','委外单号'])}</td><th>委托日期：</th><td class="purchase-variable" data-variable-label="委托日期">${purchaseToken('委托日期', ['委托日期','下单日期','加工日期'], 'date')}</td></tr>
+        <tr><th>加工单号：</th><td class="purchase-variable" data-variable-label="加工单号">${purchaseToken('加工单号', ['加工单','加工单号','合同编号','委外单号'])}</td><th>委托日期：</th><td class="purchase-variable" data-variable-label="委托日期">${purchaseToken('委托日期', ['委托日期','下单日期','加工日期'], 'date')}</td></tr>
         <tr><th>受托方名称：</th><td class="purchase-variable" data-variable-label="受托方名称">${factoryName}</td><th>交货地点：</th><td>桦拓</td></tr>
         <tr><th>联系人：</th><td class="purchase-variable" data-variable-label="联系人">${contact}</td><th>付款方式：</th><td class="purchase-variable" data-variable-label="付款方式">${purchaseToken('付款方式', ['付款方式','结算方式']) || '月结30天'}</td></tr>
         <tr><th>联系电话：</th><td class="purchase-variable" data-variable-label="联系电话">${phone}</td><th>税费 / 运费：</th><td class="purchase-variable" data-variable-label="税费 / 运费">${purchaseToken('税费 / 运费', ['税费运费','税费','运费'])}</td></tr>
@@ -935,7 +935,7 @@ const openSystemPrint = async () => {
 
 const printNow = async () => {
   await showPreview();
-  await openSystemPrint();
+  if (!errorMessage.value && rows.value.length) await openSystemPrint();
 };
 
 const printPreview = () => openSystemPrint();
@@ -1063,7 +1063,7 @@ const updatePreviewPageCount = () => {
 };
 
 const exportPdf = async () => {
-  if (pdfExporting.value) return;
+  if (pdfExporting.value || (previewMode.value && (loading.value || errorMessage.value))) return;
   pdfExporting.value = true;
   let stage: HTMLDivElement | null = null;
   const objectUrls: string[] = [];
@@ -1413,9 +1413,10 @@ const handleImport = async (file?: File) => {
         <span>{{ rows.length }} 条记录 · {{ loading ? '正在计算页数' : `${previewPageCount} 页` }} · {{ orientation === 'portrait' ? 'A4 纵向' : 'A4 横向' }}</span>
         <div>
           <el-button :loading="pdfExporting" @click="exportPdf"><el-icon><Download /></el-icon>导出 PDF</el-button>
-          <el-button type="primary" @click="printPreview"><el-icon><Printer /></el-icon>打印</el-button>
+          <el-button type="primary" :disabled="loading || !!errorMessage" @click="printPreview"><el-icon><Printer /></el-icon>打印</el-button>
         </div>
       </div>
+      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" />
       <div ref="previewStage" v-loading="loading" class="preview-stage" @load.capture="updatePreviewPageCount">
         <section v-for="(html, index) in previewPages" :key="index" class="print-sheet preview-sheet" :class="orientation">
           <div class="rendered-document" v-html="html" />
