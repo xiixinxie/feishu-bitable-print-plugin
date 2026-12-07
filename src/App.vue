@@ -910,6 +910,8 @@ const showPreview = async () => {
   previewMode.value = true;
   await nextTick();
   await loadRows();
+  await nextTick();
+  updatePreviewPageCount();
 };
 
 const applyPrintPageStyle = () => {
@@ -1018,6 +1020,48 @@ const getPdfExportName = () => {
   return templateName.value || tableName.value || 'xii打印';
 };
 
+const previewPageCount = ref(0);
+const previewStage = ref<HTMLElement>();
+
+const getSheetSlices = (sheet: HTMLElement) => {
+  const sheetRect = sheet.getBoundingClientRect();
+  const pageSliceHeight = Math.floor(sheetRect.width * (orientation.value === 'landscape' ? 210 / 297 : 297 / 210));
+  if (pageSliceHeight < 1) return [];
+  const content = sheet.querySelector('.rendered-document')!;
+  const blocks = Array.from(content.children).filter(element =>
+    element.textContent?.trim() || element.matches('img, table, hr, svg') || element.querySelector('img, table, hr, svg'),
+  );
+  const end = blocks[blocks.length - 1]?.getBoundingClientRect().bottom ?? content.getBoundingClientRect().bottom;
+  const effectiveHeight = Math.ceil(end - sheetRect.top);
+  const detailBlocks = Array.from(sheet.querySelectorAll<HTMLElement>('.merged-detail-record'));
+  const breakElements = detailBlocks.length
+    ? detailBlocks
+    : Array.from(sheet.querySelectorAll<HTMLElement>('tr'));
+  const safeBreaks = breakElements
+    .map(element => Math.round((element.getBoundingClientRect().bottom - sheetRect.top)))
+    .filter(position => position > 0 && position < effectiveHeight)
+    .sort((left, right) => left - right);
+
+  const slices: { sourceY: number; height: number }[] = [];
+  for (let sourceY = 0; sourceY < effectiveHeight;) {
+    const idealEnd = Math.min(sourceY + pageSliceHeight, effectiveHeight);
+    let pageEnd = idealEnd;
+    if (idealEnd < effectiveHeight) {
+      const minimumUsefulEnd = sourceY + pageSliceHeight * 0.35;
+      const safeEnd = [...safeBreaks].reverse().find(position => position <= idealEnd && position >= minimumUsefulEnd);
+      if (safeEnd) pageEnd = safeEnd;
+    }
+    slices.push({ sourceY, height: pageEnd - sourceY });
+    sourceY = pageEnd;
+  }
+  return slices;
+};
+
+const updatePreviewPageCount = () => {
+  const sheets = Array.from(previewStage.value?.querySelectorAll<HTMLElement>('.print-sheet') || []);
+  previewPageCount.value = sheets.reduce((total, sheet) => total + getSheetSlices(sheet).length, 0);
+};
+
 const exportPdf = async () => {
   if (pdfExporting.value) return;
   pdfExporting.value = true;
@@ -1035,7 +1079,6 @@ const exportPdf = async () => {
     const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')]);
     const landscape = orientation.value === 'landscape';
     const pageWidth = landscape ? 297 : 210;
-    const pageHeight = landscape ? 210 : 297;
     const pdf = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4', compress: true });
 
     stage = document.createElement('div');
@@ -1056,34 +1099,12 @@ const exportPdf = async () => {
 
     const sheets = Array.from(stage.querySelectorAll<HTMLElement>('.print-sheet'));
     let pdfPageCount = 0;
-    for (let index = 0; index < sheets.length; index += 1) {
-      const sheet = sheets[index];
-      const sheetRect = sheet.getBoundingClientRect();
-      const pageSliceHeight = Math.floor(sheetRect.width * pageHeight / pageWidth);
-      const content = sheet.querySelector('.rendered-document')!;
-      const effectiveHeight = Math.ceil(content.getBoundingClientRect().bottom - sheetRect.top + 24);
-      const detailBlocks = Array.from(sheets[index].querySelectorAll<HTMLElement>('.merged-detail-record'));
-      const breakElements = detailBlocks.length
-        ? detailBlocks
-        : Array.from(sheets[index].querySelectorAll<HTMLElement>('tr'));
-      const safeBreaks = breakElements
-        .map(element => Math.round((element.getBoundingClientRect().bottom - sheetRect.top)))
-        .filter(position => position > 0 && position < effectiveHeight)
-        .sort((left, right) => left - right);
-
-      for (let sourceY = 0; sourceY < effectiveHeight;) {
-        if (sourceY > 0 && effectiveHeight - sourceY <= 4) break;
-        const idealEnd = Math.min(sourceY + pageSliceHeight, effectiveHeight);
-        let pageEnd = idealEnd;
-        if (idealEnd < effectiveHeight) {
-          const minimumUsefulEnd = sourceY + pageSliceHeight * 0.35;
-          const safeEnd = [...safeBreaks].reverse().find(position => position <= idealEnd && position >= minimumUsefulEnd);
-          if (safeEnd) pageEnd = safeEnd;
-        }
-        const sliceHeight = pageEnd - sourceY;
+    for (const sheet of sheets) {
+      const sheetWidth = sheet.getBoundingClientRect().width;
+      for (const { sourceY, height: sliceHeight } of getSheetSlices(sheet)) {
         const slice = await html2canvas(sheet, {
           y: sourceY,
-          width: sheetRect.width,
+          width: sheetWidth,
           height: sliceHeight,
           scale: 3,
           backgroundColor: '#fff',
@@ -1092,15 +1113,10 @@ const exportPdf = async () => {
           logging: false,
         });
         if (!slice.width || !slice.height) throw new Error('无法渲染 PDF 页面');
-        if (pdfPageCount > 0 && pageEnd === effectiveHeight) {
-          const pixels = slice.getContext('2d')?.getImageData(0, 0, slice.width, slice.height).data;
-          if (pixels && !pixels.some((value, index) => index % 4 !== 3 && value < 250)) break;
-        }
         if (pdfPageCount > 0) pdf.addPage('a4', landscape ? 'landscape' : 'portrait');
-        const renderedHeight = sliceHeight * pageWidth / sheetRect.width;
+        const renderedHeight = sliceHeight * pageWidth / sheetWidth;
         pdf.addImage(slice.toDataURL('image/jpeg', 0.98), 'JPEG', 0, 0, pageWidth, renderedHeight, undefined, 'MEDIUM');
         pdfPageCount += 1;
-        sourceY = pageEnd;
       }
     }
     const safeName = getPdfExportName().replace(/[\\/:*?"<>|]/g, '-');
@@ -1392,15 +1408,15 @@ const handleImport = async (file?: File) => {
       <template #footer><el-button @click="saveDialog = false">取消</el-button><el-button type="primary" @click="confirmSave">保存</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="previewMode" class="preview-dialog" title="打印预览" width="94%" top="3vh" destroy-on-close>
+    <el-dialog v-model="previewMode" class="preview-dialog" title="打印预览" width="94%" top="3vh" destroy-on-close @opened="updatePreviewPageCount">
       <div class="preview-actions">
-        <span>{{ rows.length }} 条记录 · {{ previewPages.length }} 页 · {{ orientation === 'portrait' ? 'A4 纵向' : 'A4 横向' }}</span>
+        <span>{{ rows.length }} 条记录 · {{ loading ? '正在计算页数' : `${previewPageCount} 页` }} · {{ orientation === 'portrait' ? 'A4 纵向' : 'A4 横向' }}</span>
         <div>
           <el-button :loading="pdfExporting" @click="exportPdf"><el-icon><Download /></el-icon>导出 PDF</el-button>
           <el-button type="primary" @click="printPreview"><el-icon><Printer /></el-icon>打印</el-button>
         </div>
       </div>
-      <div v-loading="loading" class="preview-stage">
+      <div ref="previewStage" v-loading="loading" class="preview-stage" @load.capture="updatePreviewPageCount">
         <section v-for="(html, index) in previewPages" :key="index" class="print-sheet preview-sheet" :class="orientation">
           <div class="rendered-document" v-html="html" />
         </section>
