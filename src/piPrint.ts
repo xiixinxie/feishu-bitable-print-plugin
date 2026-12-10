@@ -12,6 +12,7 @@ export const renderPi = (
   html: string,
   header: PrintRow,
   details: PrintRow[],
+  invoiceNumber: string,
   replaceToken: (token: HTMLElement, record: PrintRow, index: number) => void,
 ) => {
   const root = document.createElement('div');
@@ -49,7 +50,13 @@ export const renderPi = (
   });
   const words = root.querySelector<HTMLElement>('[data-pi-total="words"]');
   words?.removeAttribute('data-token-kind');
-  root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => replaceToken(token, header, 1));
+  root.querySelectorAll<HTMLElement>('[data-token-kind]').forEach(token => {
+    if (token.hasAttribute('data-pi-number') || token.dataset.fieldAliases?.split('|').includes('HT-PI/发票号')) {
+      token.replaceWith(invoiceNumber);
+    } else {
+      replaceToken(token, header, 1);
+    }
+  });
   words?.replaceWith(formatAmountWords(totalAmount, currency?.textContent?.trim() || ''));
   return root.innerHTML;
 };

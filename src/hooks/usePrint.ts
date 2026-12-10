@@ -23,7 +23,7 @@ const usePrint = () => {
   const rows = ref<PrintRow[]>([]);
   const outsourcingHeader = ref<PrintRow>();
   const piHeader = ref<PrintRow>();
-  const getPiNumber = (header?: PrintRow) => ['HT-PI/发票号', 'PI编号', 'PI No.']
+  const getPiNumber = (header?: PrintRow) => ['发票号', 'HT-PI/发票号', 'PI编号', 'PI No.']
     .map(name => fieldList.value.find(field => field.name.trim() === name))
     .map(field => field && header?.values[field.id]?.text.trim())
     .find(Boolean) || '';
@@ -362,7 +362,7 @@ const usePrint = () => {
         Promise.all((parentId || editorHtml.value.includes('purchase-order-template') ? recordIds : recordIds.slice(0, 200)).map(readRow)),
       ]);
       if (pi) {
-        if (!getPiNumber(header)) throw new Error('请先填写父记录的「HT-PI/发票号」');
+        if (!getPiNumber(header)) throw new Error('请先填写父记录的「发票号」');
         piHeader.value = header;
       } else {
         if (header && !outsourcingNumber(header)) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
@@ -716,7 +716,7 @@ const usePrint = () => {
 
   const previewPages = computed(() => {
     if (isPiTemplate(editorHtml.value)) {
-      return piHeader.value ? [renderPi(editorHtml.value, piHeader.value, rows.value, replaceToken)] : [];
+      return piHeader.value ? [renderPi(editorHtml.value, piHeader.value, rows.value, piNumber.value, replaceToken)] : [];
     }
     if (outputMode.value === 'merge-records') {
       return [isDetailTemplate.value ? renderMergedDetailHtml() : renderMergedHtml()];
