@@ -5,6 +5,9 @@ import {
   Menu, Picture, Plus, Printer, Refresh, Search, Tickets, Upload,
 } from '@element-plus/icons-vue';
 import usePrint from './hooks/usePrint';
+import type { Orientation } from './types';
+
+const presetNames = ['Quote', 'Quote Carton', '中文报价单', '中文报价单箱规版', 'PI', 'Commercial Invoice', 'Packing List', 'Sample List', 'Amount Words', 'CI Amount Words'];
 import type { FieldMetaLite, PrintRow } from './types';
 
 const {
@@ -116,6 +119,25 @@ const beginTemplate = () => {
     resetHistory(editorHtml.value);
     editorRef.value?.focus();
   });
+};
+
+const openHuatopPreset = async (name: string) => {
+  try {
+    const { default: presets } = await import('./huatopSheetPresets.json');
+    const preset = presets.find(item => item.name === name);
+    if (!preset) return;
+    createTemplate();
+    templateName.value = preset.name;
+    orientation.value = preset.orientation as Orientation;
+    outputMode.value = 'one-per-record';
+    editorHtml.value = preset.html;
+    page.value = 'editor';
+    await nextTick();
+    if (editorRef.value) editorRef.value.innerHTML = editorHtml.value;
+    resetHistory(editorHtml.value);
+  } catch (error) {
+    notify(`无法打开 HUATOP 模板：${error instanceof Error ? error.message : String(error)}`, 'error');
+  }
 };
 
 const setAutoTableDefaults = () => {
@@ -1346,6 +1368,13 @@ const handleImport = async (file?: File) => {
             <span class="create-icon"><el-icon><Tickets /></el-icon></span>
             <strong>委托外加工单</strong>
             <span>按橙色版格式创建，关联加工厂信息并汇总金额</span>
+          </button>
+        </div>
+        <h2>HUATOP 单据模板</h2>
+        <div class="template-grid">
+          <button v-for="name in presetNames" :key="name" class="create-card purchase-create-card" @click="openHuatopPreset(name)">
+            <span class="create-icon"><el-icon><Tickets /></el-icon></span>
+            <strong>{{ name }}</strong>
           </button>
         </div>
       </section>

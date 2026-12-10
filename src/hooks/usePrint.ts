@@ -1,3 +1,4 @@
+import { formatAmountWords } from '../amountWords';
 import { computed, ref } from 'vue';
 import type { FieldMetaLite, ImageFit, LinkedFieldGroup, Orientation, OutputMode, PrintCell, PrintRow, PrintTemplate } from '../types';
 
@@ -423,7 +424,23 @@ const usePrint = () => {
       return;
     }
     if (kind === 'count' || kind === 'uppercase-amount') return;
-    const fieldId = token.dataset.fieldId || '';
+    if (kind === 'preset-amount-words') {
+      const read = (aliases: string[]) => aliases.map(alias => {
+        const field = fieldList.value.find(item => item.name.trim().toLowerCase() === alias.toLowerCase());
+        return field && row.values[field.id]?.text;
+      }).find(value => value?.trim()) || '';
+      token.replaceWith(read(['英文金额大写', 'Amount in Words']) || formatAmountWords(
+        read(['合计金额', '发票总额', 'Invoice Total', 'Total amount (CNY)']),
+        read(['币种', 'Currency']) || 'CNY',
+      ));
+      return;
+    }
+    const aliases = token.dataset.fieldAliases?.split('|') || [];
+    const normalize = (name: string) => name.trim().toLowerCase().replace(/[:：]$/, '');
+    const presetField = kind === 'preset-field'
+      ? aliases.map(alias => fieldList.value.find(field => normalize(field.name) === normalize(alias))).find(Boolean)
+      : undefined;
+    const fieldId = presetField?.id || token.dataset.fieldId || '';
     const parentId = token.dataset.parentId;
     const cell = parentId
       ? (parentId === detailParentId ? detailValues?.[fieldId] : row.linkedValues[parentId]?.[fieldId])
@@ -436,7 +453,7 @@ const usePrint = () => {
       box.style.setProperty('--print-image-fit', imageFit.value);
       box.innerHTML = cell.images.map(url => `<img src="${escapeHtml(url)}" alt="" />`).join('');
       token.replaceWith(box);
-    } else { token.replaceWith(cell?.text || ''); }
+    } else { token.replaceWith(cell?.text || token.dataset.fieldFallback || ''); }
   };
 
   const expandLinkedDetailRows = (root: HTMLElement, row: PrintRow) => {

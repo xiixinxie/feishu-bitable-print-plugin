@@ -286,3 +286,10 @@ button { -webkit-tap-highlight-color: transparent; }
   .template-table tr { break-inside: avoid; }
   .merged-detail-record { break-inside: avoid; page-break-inside: avoid; }
 }
+
+.print-sheet:has(.huatop-sheet-preset) { padding: 32px 40px; }
+
+@media print {
+  .preview-sheet:has(.huatop-sheet-preset),
+  .preview-sheet.landscape:has(.huatop-sheet-preset) { padding: 8mm 10mm !important; }
+}
