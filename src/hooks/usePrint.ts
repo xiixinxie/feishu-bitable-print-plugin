@@ -1,3 +1,4 @@
+import { isPiTemplate, renderPi } from '../piPrint';
 import { formatAmountWords } from '../amountWords';
 import { computed, ref } from 'vue';
 import type { FieldMetaLite, ImageFit, LinkedFieldGroup, Orientation, OutputMode, PrintCell, PrintRow, PrintTemplate } from '../types';
@@ -21,6 +22,12 @@ const usePrint = () => {
   const linkedGroups = ref<Record<string, LinkedFieldGroup>>({});
   const rows = ref<PrintRow[]>([]);
   const outsourcingHeader = ref<PrintRow>();
+  const piHeader = ref<PrintRow>();
+  const getPiNumber = (header?: PrintRow) => ['HT-PI/发票号', 'PI编号', 'PI No.']
+    .map(name => fieldList.value.find(field => field.name.trim() === name))
+    .map(field => field && header?.values[field.id]?.text.trim())
+    .find(Boolean) || '';
+  const piNumber = computed(() => getPiNumber(piHeader.value));
   const outsourcingSelected = ref(false);
   const outsourcingNumber = (row: PrintRow) => ['加工单', '加工单号', '合同编号', '委外单号']
     .map(name => fieldList.value.find(field => field.name.trim() === name))
@@ -227,6 +234,7 @@ const usePrint = () => {
     linkedNames.clear();
     errorMessage.value = '';
     outsourcingHeader.value = undefined;
+    piHeader.value = undefined;
     outsourcingSelected.value = false;
     try {
       const { selection, table, view } = await getCurrentContext();
@@ -236,6 +244,8 @@ const usePrint = () => {
         try { tableName.value = await table.getName(); } catch { tableName.value = '当前数据表'; }
         fieldList.value = await getCurrentFields(table, view);
       }
+      const pi = isPiTemplate(editorHtml.value);
+      if (pi) fieldList.value = await table.getFieldMetaList() as FieldMetaLite[];
       connectionReady.value = true;
       let recordIds: string[] = [];
       if (printScope.value === 'selected') {
@@ -257,30 +267,57 @@ const usePrint = () => {
       }
 
       let parentId: string | undefined;
-      if (printScope.value === 'selected' && recordIds.length && editorHtml.value.includes('outsourcing-order-template')) {
-        outsourcingSelected.value = true;
-        const grid = view as typeof view & {
-          getChildRecordIdList?: (id: string) => Promise<string[] | undefined>;
-          getChildRecordIdListByPage?: (params: { parentRecordId: string; pageToken: number; pageSize: number }) =>
-            Promise<{ recordIds?: string[]; hasMore?: boolean; pageToken?: number }>;
-        };
-        const readChildIds = async (selectedId: string) => {
-          let children: string[] = [];
-          if (grid.getChildRecordIdListByPage) {
-            let pageToken = 0;
-            const visitedPages = new Set<number>();
-            while (!visitedPages.has(pageToken)) {
-              visitedPages.add(pageToken);
-              const result = await grid.getChildRecordIdListByPage({ parentRecordId: selectedId, pageToken, pageSize: 100 });
-              children.push(...(result?.recordIds || []));
-              if (!result?.hasMore) break;
-              if (result.pageToken == null || visitedPages.has(result.pageToken)) throw new Error('飞书子记录分页未返回完整结果，请重新预览');
-              pageToken = result.pageToken;
-            }
+      const outsourcing = editorHtml.value.includes('outsourcing-order-template');
+      const grid = view as typeof view & {
+        getChildRecordIdList?: (id: string) => Promise<string[] | undefined>;
+        getChildRecordIdListByPage?: (params: { parentRecordId: string; pageToken: number; pageSize: number }) =>
+          Promise<{ recordIds?: string[]; hasMore?: boolean; pageToken?: number }>;
+      };
+      const readChildIds = async (selectedId: string) => {
+        let children: string[] = [];
+        if (grid.getChildRecordIdListByPage) {
+          let pageToken = 0;
+          const visitedPages = new Set<number>();
+          while (!visitedPages.has(pageToken)) {
+            visitedPages.add(pageToken);
+            const result = await grid.getChildRecordIdListByPage({ parentRecordId: selectedId, pageToken, pageSize: 100 });
+            children.push(...(result?.recordIds || []));
+            if (!result?.hasMore) break;
+            if (result.pageToken == null || visitedPages.has(result.pageToken)) throw new Error('飞书子记录分页未返回完整结果，请重新预览');
+            pageToken = result.pageToken;
           }
-          if (!children.length) children = (await grid.getChildRecordIdList?.(selectedId)) || [];
-          return [...new Set(children)].filter(id => id && id !== selectedId);
-        };
+        }
+        if (!children.length) children = (await grid.getChildRecordIdList?.(selectedId)) || [];
+        return [...new Set(children)].filter(id => id && id !== selectedId);
+      };
+      if (pi) {
+        if (printScope.value !== 'selected' || recordIds.length !== 1) {
+          throw new Error('请只勾选一条 PI 父记录，再打开预览');
+        }
+        const selectedId = recordIds[0];
+        const childIds: string[] = await readChildIds(selectedId).catch(() => []);
+        if (!childIds.length) {
+          const parentField = fieldList.value.find(field => field.name.trim() === '父记录' && isLinkField(field));
+          if (!parentField) throw new Error('找不到「父记录」关联列，请在订单产品明细中选择 PI 父记录');
+          let pageToken = 0;
+          const visited = new Set<number>();
+          while (!visited.has(pageToken)) {
+            visited.add(pageToken);
+            const result = await table.getRecordsByPage({ pageToken, pageSize: 100 });
+            for (const record of result.records) {
+              const link = record.fields[parentField.id] as { recordIds?: string[]; record_ids?: string[] } | null;
+              if ((link?.recordIds || link?.record_ids)?.includes(selectedId) && record.recordId !== selectedId) childIds.push(record.recordId);
+            }
+            if (!result.hasMore) break;
+            if (result.pageToken == null || visited.has(result.pageToken)) throw new Error('未能完整读取产品明细，请重新预览');
+            pageToken = result.pageToken;
+          }
+        }
+        if (!childIds.length) throw new Error('所选记录下没有产品明细，请勾选 PI 父记录');
+        parentId = selectedId;
+        recordIds = [...new Set(childIds)];
+      } else if (printScope.value === 'selected' && recordIds.length && outsourcing) {
+        outsourcingSelected.value = true;
         if (recordIds.length === 1) {
           const childIds = await readChildIds(recordIds[0]);
           if (childIds.length) {
@@ -324,8 +361,13 @@ const usePrint = () => {
         parentId ? readRow(parentId) : undefined,
         Promise.all((parentId || editorHtml.value.includes('purchase-order-template') ? recordIds : recordIds.slice(0, 200)).map(readRow)),
       ]);
-      if (header && !outsourcingNumber(header)) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
-      outsourcingHeader.value = header;
+      if (pi) {
+        if (!getPiNumber(header)) throw new Error('请先填写父记录的「HT-PI/发票号」');
+        piHeader.value = header;
+      } else {
+        if (header && !outsourcingNumber(header)) throw new Error('无法读取父记录的加工单号，请检查「加工单」字段');
+        outsourcingHeader.value = header;
+      }
       rows.value = details;
     } catch (error) {
       connectionReady.value = false;
@@ -673,6 +715,9 @@ const usePrint = () => {
   };
 
   const previewPages = computed(() => {
+    if (isPiTemplate(editorHtml.value)) {
+      return piHeader.value ? [renderPi(editorHtml.value, piHeader.value, rows.value, replaceToken)] : [];
+    }
     if (outputMode.value === 'merge-records') {
       return [isDetailTemplate.value ? renderMergedDetailHtml() : renderMergedHtml()];
     }
@@ -682,7 +727,7 @@ const usePrint = () => {
   });
 
   return {
-    tableName, fieldList, linkedGroups, rows, templates, selectedTemplateId, templateName, editorHtml,
+    tableName, fieldList, linkedGroups, rows, templates, selectedTemplateId, templateName, editorHtml, piNumber,
     orientation, outputMode, imageWidthMm, imageHeightMm, imageFit,
     printScope, loading, connectionReady, errorMessage, previewPages, isDetailTemplate, renderMergedHtml,
     init, refreshFields, loadRows, loadLinkedFields, isLinkField, isMultiLink, createTemplate, openTemplate,

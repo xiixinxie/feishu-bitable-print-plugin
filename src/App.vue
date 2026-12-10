@@ -5,13 +5,14 @@ import {
   Menu, Picture, Plus, Printer, Refresh, Search, Tickets, Upload,
 } from '@element-plus/icons-vue';
 import usePrint from './hooks/usePrint';
+import { isPiTemplate } from './piPrint';
 import type { Orientation } from './types';
 
 const presetNames = ['Quote', 'Quote Carton', '中文报价单', '中文报价单箱规版', 'PI', 'Commercial Invoice', 'Packing List', 'Sample List', 'Amount Words', 'CI Amount Words'];
 import type { FieldMetaLite, PrintRow } from './types';
 
 const {
-  tableName, fieldList, linkedGroups, rows, templates, templateName, editorHtml, orientation, outputMode,
+  tableName, fieldList, linkedGroups, rows, templates, templateName, editorHtml, orientation, outputMode, piNumber,
   imageWidthMm, imageHeightMm, imageFit,
   printScope, loading, connectionReady, errorMessage, previewPages, init, refreshFields, loadRows, loadLinkedFields, renderMergedHtml,
   isLinkField, isMultiLink, createTemplate, openTemplate, saveTemplate, deleteTemplate,
@@ -1022,6 +1023,7 @@ const preparePdfImages = async (root: HTMLElement, objectUrls: string[]) => {
 };
 
 const getPdfExportName = (exportRows = rows.value, supplierBatch = false) => {
+  if (isPiTemplate(editorHtml.value) && piNumber.value) return `${piNumber.value}-PI`;
   if (isOutsourcingTemplate.value && !supplierBatch) {
     const productionField = purchaseField('生产单号', '主单号', '单号');
     const productionOrders = productionField
@@ -1207,9 +1209,9 @@ const exportPdf = async (bySupplier = false) => {
   let stage: HTMLDivElement | null = null;
   const objectUrls: string[] = [];
   try {
-    if (!previewMode.value && connectionReady.value) {
+    if (!previewMode.value && (connectionReady.value || isPiTemplate(editorHtml.value))) {
       await showPreview();
-      if (!connectionReady.value) return;
+      if (!connectionReady.value || errorMessage.value) return;
     }
     syncEditor(true);
     // Export the exact rows already visible in preview. Re-reading Feishu here can
