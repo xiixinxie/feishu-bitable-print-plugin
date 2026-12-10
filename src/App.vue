@@ -1415,7 +1415,7 @@ const handleImport = async (file?: File) => {
         </el-popover>
         <el-button text title="分割线" @click="addDivider">—</el-button>
         <div class="toolbar-spacer" />
-        <el-select v-model="printScope" size="small" style="width: 132px">
+        <el-select v-if="!isPiTemplate(editorHtml)" v-model="printScope" size="small" style="width: 132px">
           <el-option label="当前筛选视图" value="visible" /><el-option label="当前选中记录" value="selected" />
         </el-select>
         <el-select v-model="outputMode" size="small" style="width: 118px">

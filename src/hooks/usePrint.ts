@@ -248,8 +248,11 @@ const usePrint = () => {
       if (pi) fieldList.value = await table.getFieldMetaList() as FieldMetaLite[];
       connectionReady.value = true;
       let recordIds: string[] = [];
-      if (printScope.value === 'selected') {
-        try { recordIds = await (view as typeof view & { getSelectedRecordIdList: () => Promise<string[]> }).getSelectedRecordIdList(); } catch { recordIds = []; }
+      if (pi || printScope.value === 'selected') {
+        try {
+          const ids = await (view as typeof view & { getSelectedRecordIdList: () => Promise<string[]> }).getSelectedRecordIdList();
+          recordIds = Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string' && id))] : [];
+        } catch { recordIds = []; }
         if (!recordIds.length) {
           try {
             if (selection.recordId) recordIds = [selection.recordId];
@@ -291,31 +294,47 @@ const usePrint = () => {
         return [...new Set(children)].filter(id => id && id !== selectedId);
       };
       if (pi) {
-        if (printScope.value !== 'selected' || recordIds.length !== 1) {
-          throw new Error('请只勾选一条 PI 父记录，再打开预览');
-        }
-        const selectedId = recordIds[0];
-        const childIds: string[] = await readChildIds(selectedId).catch(() => []);
-        if (!childIds.length) {
+        if (!recordIds.length) throw new Error('飞书未返回选中记录，请勾选 PI 父记录左侧的复选框');
+        const selectionMatches = (groups: Map<string, string[]>) => [...groups.entries()].filter(([id, children]) =>
+          children.length && recordIds.every(selected => selected === id || children.includes(selected)));
+        const nativeGroups = new Map(await Promise.all(recordIds.map(async id =>
+          [id, await readChildIds(id).catch((): string[] => [])] as const)));
+        let matches = selectionMatches(nativeGroups);
+        if (!matches.length) {
           const parentField = fieldList.value.find(field => field.name.trim() === '父记录' && isLinkField(field));
           if (!parentField) throw new Error('找不到「父记录」关联列，请在订单产品明细中选择 PI 父记录');
+          const selectedIds = new Set(recordIds);
+          const linkedChildren = new Map<string, string[]>();
           let pageToken = 0;
           const visited = new Set<number>();
           while (!visited.has(pageToken)) {
             visited.add(pageToken);
             const result = await table.getRecordsByPage({ pageToken, pageSize: 100 });
             for (const record of result.records) {
-              const link = record.fields[parentField.id] as { recordIds?: string[]; record_ids?: string[] } | null;
-              if ((link?.recordIds || link?.record_ids)?.includes(selectedId) && record.recordId !== selectedId) childIds.push(record.recordId);
+              const value = record.fields[parentField.id];
+              const entries = Array.isArray(value) ? value : [value];
+              for (const entry of entries) {
+                const link = entry as { recordIds?: string[]; record_ids?: string[] } | null;
+                for (const id of link?.recordIds || link?.record_ids || []) {
+                  if (!selectedIds.has(id) || id === record.recordId) continue;
+                  const children = linkedChildren.get(id) || [];
+                  children.push(record.recordId);
+                  linkedChildren.set(id, children);
+                }
+              }
             }
             if (!result.hasMore) break;
             if (result.pageToken == null || visited.has(result.pageToken)) throw new Error('未能完整读取产品明细，请重新预览');
             pageToken = result.pageToken;
           }
+          matches = selectionMatches(linkedChildren);
         }
-        if (!childIds.length) throw new Error('所选记录下没有产品明细，请勾选 PI 父记录');
-        parentId = selectedId;
-        recordIds = [...new Set(childIds)];
+        if (matches.length !== 1) {
+          throw new Error(recordIds.length === 1 ? '所选记录下没有产品明细，请勾选 PI 父记录' : '选中记录未归到同一条 PI 父记录，请只勾选要打印的父记录');
+        }
+        const [selectedParent, children] = matches[0];
+        parentId = selectedParent;
+        recordIds = [...new Set(children)];
       } else if (printScope.value === 'selected' && recordIds.length && outsourcing) {
         outsourcingSelected.value = true;
         if (recordIds.length === 1) {
