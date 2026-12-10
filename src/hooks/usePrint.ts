@@ -295,11 +295,11 @@ const usePrint = () => {
       };
       if (pi) {
         if (!recordIds.length) throw new Error('飞书未返回选中记录，请勾选 PI 父记录左侧的复选框');
-        const selectionMatches = (groups: Map<string, string[]>) => [...groups.entries()].filter(([id, children]) =>
-          children.length && recordIds.every(selected => selected === id || children.includes(selected)));
+        const selectedParents = (groups: Map<string, string[]>) =>
+          [...groups.entries()].filter(([, children]) => children.length);
         const nativeGroups = new Map(await Promise.all(recordIds.map(async id =>
           [id, await readChildIds(id).catch((): string[] => [])] as const)));
-        let matches = selectionMatches(nativeGroups);
+        let matches = selectedParents(nativeGroups);
         if (!matches.length) {
           const parentField = fieldList.value.find(field => field.name.trim() === '父记录' && isLinkField(field));
           if (!parentField) throw new Error('找不到「父记录」关联列，请在订单产品明细中选择 PI 父记录');
@@ -327,10 +327,10 @@ const usePrint = () => {
             if (result.pageToken == null || visited.has(result.pageToken)) throw new Error('未能完整读取产品明细，请重新预览');
             pageToken = result.pageToken;
           }
-          matches = selectionMatches(linkedChildren);
+          matches = selectedParents(linkedChildren);
         }
         if (matches.length !== 1) {
-          throw new Error(recordIds.length === 1 ? '所选记录下没有产品明细，请勾选 PI 父记录' : '选中记录未归到同一条 PI 父记录，请只勾选要打印的父记录');
+          throw new Error(recordIds.length === 1 ? '所选记录下没有产品明细，请勾选 PI 父记录' : '飞书返回多个选中项，无法确定唯一的 PI 父记录');
         }
         const [selectedParent, children] = matches[0];
         parentId = selectedParent;
