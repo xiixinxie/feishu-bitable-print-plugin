@@ -293,3 +293,6 @@ button { -webkit-tap-highlight-color: transparent; }
   .preview-sheet:has(.huatop-sheet-preset),
   .preview-sheet.landscape:has(.huatop-sheet-preset) { padding: 8mm 10mm !important; }
 }
+
+.huatop-preset-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.huatop-preset-options .el-button { width: 100%; min-height: 36px; margin: 0; }

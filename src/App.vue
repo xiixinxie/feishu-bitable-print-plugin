@@ -25,6 +25,7 @@ const fieldSearch = ref('');
 const saveDialog = ref(false);
 const saveName = ref('');
 const autoTableDialog = ref(false);
+const huatopPresetDialog = ref(false);
 const autoTableTitle = ref('');
 const autoTableFields = ref<string[]>([]);
 const autoIncludeIndex = ref(true);
@@ -126,6 +127,7 @@ const openHuatopPreset = async (name: string) => {
     const { default: presets } = await import('./huatopSheetPresets.json');
     const preset = presets.find(item => item.name === name);
     if (!preset) return;
+    huatopPresetDialog.value = false;
     createTemplate();
     templateName.value = preset.name;
     orientation.value = preset.orientation as Orientation;
@@ -1311,6 +1313,9 @@ const handleImport = async (file?: File) => {
         <el-button text title="保存" @click="openSave"><el-icon><Tickets /></el-icon></el-button>
         <el-button text title="打印" @click="printNow"><el-icon><Printer /></el-icon></el-button>
       </div>
+      <el-button v-else type="primary" @click="huatopPresetDialog = true">
+        <el-icon><Tickets /></el-icon>HUATOP 单据模板
+      </el-button>
     </header>
 
     <section v-if="page === 'home'" class="home-page">
@@ -1368,13 +1373,6 @@ const handleImport = async (file?: File) => {
             <span class="create-icon"><el-icon><Tickets /></el-icon></span>
             <strong>委托外加工单</strong>
             <span>按橙色版格式创建，关联加工厂信息并汇总金额</span>
-          </button>
-        </div>
-        <h2>HUATOP 单据模板</h2>
-        <div class="template-grid">
-          <button v-for="name in presetNames" :key="name" class="create-card purchase-create-card" @click="openHuatopPreset(name)">
-            <span class="create-icon"><el-icon><Tickets /></el-icon></span>
-            <strong>{{ name }}</strong>
           </button>
         </div>
       </section>
@@ -1530,6 +1528,12 @@ const handleImport = async (file?: File) => {
         </main>
       </div>
     </section>
+
+    <el-dialog v-model="huatopPresetDialog" title="HUATOP 单据模板" width="min(540px, 94vw)" append-to-body>
+      <div class="huatop-preset-options">
+        <el-button v-for="name in presetNames" :key="name" @click="openHuatopPreset(name)">{{ name }}</el-button>
+      </div>
+    </el-dialog>
 
     <el-dialog v-model="autoTableDialog" class="auto-table-dialog" title="自动生成表格排版" width="620px">
       <div class="auto-table-form">
